@@ -1,0 +1,70 @@
+{
+  "version": 1,
+  "sections": [
+    {
+      "id": "policy",
+      "title": "星云 MAX 双 WAN IPv6 策略（其他机型未实测）",
+      "fields": [
+        {
+          "key": "follow_stock_bind",
+          "label": "自动跟随原厂双 WAN 策略（设备绑定 / 端口绑定）",
+          "type": "bool",
+          "default": true,
+          "help": "设备绑定模式下自动为原厂已绑定的 WAN2 设备开启联通/第二出口 IPv6；端口绑定模式下自动补齐 WAN2 出站 NAT66 伪装，普通终端无需手动配置 ULA。"
+        },
+        {
+          "key": "clean_v6_bug",
+          "label": "兼容修复：自动清理原厂 V6LanBindWan 无条件误打标 Bug（星云 MAX 实测）",
+          "type": "bool",
+          "default": true,
+          "help": "星云 MAX（SR1010 V1.0.0.2B7.8000）原厂后台保存「设备绑定」时，会向 ip6tables V6LanBindWan 错写无匹配条件的裸规则（-A V6LanBindWan -j MARK --set-xmark 0x3/0xff），导致全屋主出口 IPv6 断网。开启后巡检仅精准删除该无条件裸规则；无此 Bug 的固件自动跳过。"
+        },
+        {
+          "key": "wan2_iface",
+          "label": "WAN2 出口网卡（留空自动探测，推荐）",
+          "type": "text",
+          "required": false,
+          "placeholder": "留空自动从 ip -6 rule 探测（如 nbif1 / ppp1）",
+          "default": "",
+          "help": "默认自动从内核 ip -6 rule 识别 WAN1 主出口与 WAN2 第二出口及对应 fwmark；仅在自动探测与预期不符时手动指定。"
+        }
+      ]
+    },
+    {
+      "id": "devices",
+      "title": "精细设备控制（选填）",
+      "fields": [
+        {
+          "key": "wan2_devices",
+          "label": "始终走 WAN2 IPv6 的设备（适用负载均衡等全模式）",
+          "type": "devices",
+          "help": "原厂负载均衡模式仅覆盖 IPv4；选中设备在设备绑定、端口绑定、负载均衡任意模式下均固定经 WAN2 IPv6 出站。"
+        },
+        {
+          "key": "wan1_devices",
+          "label": "始终保留走 WAN1（主出口）IPv6 的设备（如 NAS）",
+          "type": "devices",
+          "help": "最高优先级白名单：即使切换到端口绑定（与 WAN2 设备共用同一网口），也确保 NAS 等依赖主宽带公网 IPv6 直连入站的设备保持走 WAN1 不断线。"
+        },
+        {
+          "key": "extra_wan2_macs",
+          "label": "补充走 WAN2 IPv6 的自定义 MAC（选填）",
+          "type": "text",
+          "required": false,
+          "placeholder": "逗号分隔，如 02:aa:bb:cc:dd:ee（未出现在上方列表的容器/设备）",
+          "default": "",
+          "help": "若专用容器或离线设备暂未出现在上方设备列表中，可在此补充 MAC 地址。"
+        },
+        {
+          "key": "strict_ula",
+          "label": "单设备 ULA 防回落保护（高级，选填）",
+          "type": "text",
+          "required": false,
+          "placeholder": "如 fde6:xxxx:xxxx::249（不带 /128 掩码）",
+          "default": "",
+          "help": "若为专用容器配置了独立 ULA，可填入此处在 FORWARD 链阻断该地址经非 WAN2 接口漏出。"
+        }
+      ]
+    }
+  ]
+}
