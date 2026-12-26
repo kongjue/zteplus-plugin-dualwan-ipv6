@@ -2,15 +2,15 @@
 
 适用于中兴星云 MAX（SR1010）的 ZTEPlus 插件。在一个页面为设备分别设置 IPv4 和 IPv6 出口，按 LAN 口分流或按设备加权分配。支持 WAN2 出站 NAT66、故障切换和 90 秒配置试用。
 
-[下载 v3.0.0-dev.4 预发布版](https://github.com/kongjue/zteplus-plugin-dualwan-ipv6/releases/tag/v3.0.0-dev.4) · [v2.0.0 稳定版](https://github.com/kongjue/zteplus-plugin-dualwan-ipv6/releases/tag/v2.0.0) · [旧版使用说明](https://github.com/kongjue/zteplus-plugin-dualwan-ipv6/blob/v2.0.0/README.md)
+[下载 v3.0.0 正式版](https://github.com/kongjue/zteplus-plugin-dualwan-ipv6/releases/tag/v3.0.0) · [v2.0.0 旧版](https://github.com/kongjue/zteplus-plugin-dualwan-ipv6/releases/tag/v2.0.0) · [旧版使用说明](https://github.com/kongjue/zteplus-plugin-dualwan-ipv6/blob/v2.0.0/README.md)
 
-> **预发布版**已通过本地测试，尚未完成真机切线和重启验证。WAN2 物理开关和换口仍需在原厂页面操作。其他机型未验证。
+> **v3.0.0** 已通过本地测试，尚未完成真机切线和重启验证。WAN2 物理开关和换口仍需在原厂页面操作。其他机型未验证。
 
 ## 安装与升级
 
 1. 确认路由器使用 ARM64，已安装 ZTEPlus 2.1.0 或更高版本。先在原厂开启双 WAN 和对应的 IPv6 功能。
 2. 备份现有插件配置并保留旧安装包。新版沿用插件 ID `dualwan-ipv6`，安装时会覆盖旧版本。90 秒试用仅撤回插件策略，不会回退安装版本或原厂配置。
-3. 下载 `dualwan-ipv6-arm64.rpkg`，使用随包的 `SHA256SUMS.txt` 核对文件。预发布版沿用仓库中的发布公钥 `dualwan-ipv6.pub`。
+3. 下载 `dualwan-ipv6-arm64.rpkg`，使用随包的 `SHA256SUMS.txt` 核对文件。本版本沿用仓库中的发布公钥 `dualwan-ipv6.pub`。
 4. 在 ZTEPlus 插件中心导入安装包，启动后打开「双WAN管理」。先检查主副线路，再选一台设备试用，联网正常后点「确认保留」。
 
 ## 主副线识别
@@ -21,7 +21,7 @@ SR1010 上使用原厂运行状态校验主副出口，说明见 [原厂服务�
 
 2026-12-26 在 SR1010 V1.0.0.2B7.8000 上通过原厂页面关闭、重开 WAN2。关闭时 dualWan.Enable 变为 0，WebEnable 仍为 1，第二出口接口与路由表消失。重开保留了 LAN1、DHCP 和原厂设备绑定，IPv6（WAN）开关却变为关闭。重新开启独立 IPv6 后恢复双栈。本次测试使用已安装的 v2 插件，未安装 v3。
 
-开发版从实时路由表匹配 IPInterface 的 ViewName，读取 IPv6Enable。找不到唯一匹配项时报告未知。开发版分别核对开关、IPv4、IPv6 和 NAT66 状态。仅 IPv4 就绪时会提示检查独立开关，探测失败也可能产生此提示。请先检查原厂页面再决定是否开启。插件不擅自修改原厂设置。
+插件从实时路由表匹配 IPInterface 的 ViewName，读取 IPv6Enable。找不到唯一匹配项时报告未知。插件分别核对开关、IPv4、IPv6 和 NAT66 状态。仅 IPv4 就绪时会提示检查独立开关，探测失败也可能产生此提示。请先检查原厂页面再决定是否开启。插件不擅自修改原厂设置。
 
 在同一进程中观察到关闭再重开后，插件对比上联口、模式、绑定的 IP 和 MAC 集合、端口绑定和 IPv6 开关。绑定列表分别排序比较，不依赖原厂顺序。若两次轮询之间已完成开关操作、插件被重启或原先没有有效快照，可能无法比较。
 
@@ -29,7 +29,7 @@ SR1010 上使用原厂运行状态校验主副出口，说明见 [原厂服务�
 
 ## 临时暂停 LAN 经 WAN2 的公网转发
 
-开发版可临时在 FORWARD 链拦截从 br0 转发到 WAN2 的公网流量，10 分钟后自动撤回，也可点立即恢复。不会关闭物理接口，不修改原厂策略，不强制设备切换至 WAN1。排除下方列出的 IPv4 特殊地址段，IPv6 只覆盖 2000::/3。路由器自身流量、硬件加速绕过的流量可能不受影响。暂停不写入持久配置。此功能仅通过本地模拟测试。
+插件可临时在 FORWARD 链拦截从 br0 转发到 WAN2 的公网流量，10 分钟后自动撤回，也可点立即恢复。不会关闭物理接口，不修改原厂策略，不强制设备切换至 WAN1。排除下方列出的 IPv4 特殊地址段，IPv6 只覆盖 2000::/3。路由器自身流量、硬件加速绕过的流量可能不受影响。暂停不写入持久配置。此功能仅通过本地模拟测试。
 
 ## 在一个页面配置出站策略
 
