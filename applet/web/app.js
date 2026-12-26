@@ -32,7 +32,7 @@
     filterTabs: document.getElementById('filter-tabs'),
     cntAll: document.getElementById('cnt-all'),
     cntWan2: document.getElementById('cnt-wan2'),
-    cntWan1: document.getElementById('cnt-wan1'),
+
     cntOnline: document.getElementById('cnt-online'),
     deviceList: document.getElementById('device-list'),
     customMacInput: document.getElementById('custom-mac-input'),
@@ -74,12 +74,17 @@
   function toast(msg, tone) {
     if (sdk && typeof sdk.toast === 'function') {
       sdk.toast(msg, tone || 'ok');
+    } else {
+      el('message').textContent = msg;
+      el('message').hidden = false;
+      clearTimeout(toast.timer);
+      toast.timer = setTimeout(() => (el('message').hidden = true), 3200);
     }
   }
 
   function syncHeight() {
     if (sdk && typeof sdk.syncHeight === 'function') {
-      sdk.syncHeight();
+      requestAnimationFrame(() => sdk.syncHeight());
     }
   }
 
@@ -226,19 +231,8 @@
       }
     });
 
-    list.forEach(function (d) {
-      var p = getDraftPolicy(d.mac);
-      d._draftPolicy = p;
-      var followStock = draft ? draft.manager.mode === 'stock' && draft.follow_stock_bind : true;
-      d._effective =
-        p === 'block'
-          ? 'block'
-          : p === 'wan1'
-            ? 'wan1'
-            : p === 'wan2' || (followStock && d.stock_bound_wan2)
-              ? 'wan2'
-              : 'wan1';
-      d._overridden = p === 'wan1' && d.stock_bound_wan2;
+    list.forEach((d) => {
+      d._draftPolicy = getDraftPolicy(d.mac);
     });
     return list;
   }
@@ -281,7 +275,7 @@
       els.mBugState.textContent = '残留 ' + s.v6_bug_rule_count + ' 条';
       els.mBugSub.textContent = '建议开启自动清理 Bug 开关';
     } else {
-      els.mBugState.textContent = '已防护（干净）';
+      els.mBugState.textContent = '未发现异常';
       els.mBugSub.textContent =
         s.total_bug_cleaned > 0
           ? '累计自动清理 ' + s.total_bug_cleaned + ' 条裸规则'
@@ -300,7 +294,7 @@
       ' 包（' +
       formatBytes(ns.bytes) +
       '）';
-    els.lastSync.textContent = '上次同步：' + formatTime(s.last_sync_at);
+    els.lastSync.textContent = '同步于 ' + formatTime(s.last_sync_at);
   }
 
   function renderSettings() {
@@ -311,148 +305,164 @@
     els.optStrictUla.value = draft.strict_ula || '';
   }
 
-  function makeBadge(text, tone) {
-    var span = document.createElement('span');
-    span.className = 'badge ' + (tone || 'muted');
-    span.textContent = text;
-    return span;
+  let page = 1;
+  const limit = 8,
+    expanded = new Set();
+  function node(tag, cls, text) {
+    const n = document.createElement(tag);
+    if (cls) n.className = cls;
+    if (text !== undefined) n.textContent = text;
+    return n;
   }
-
+  function autoRoute(d, i) {
+    const m = draft.manager;
+    if (m.mode === 'stock') return d.stock_bound_wan2 && (!i || draft.follow_stock_bind) ? 'wan2' : '';
+    if (m.mode === 'device') return 'wan1';
+    if (m.mode === 'balance') return isDirty() ? '' : state.sync.manager.Routes[i]?.[d.mac] || '';
+    if (m.mode === 'port' && /^eth[1-4]$/.test(d.interface))
+      return m.ports.includes(Number(d.interface.slice(-1))) ? 'wan2' : 'wan1';
+    return '';
+  }
   function renderDevices() {
-    var list = buildRenderedDevices();
-    var cAll = list.length;
-    var cWan2 = 0,
-      cWan1 = 0,
-      cOnline = 0;
-    list.forEach(function (d) {
-      if (d._effective === 'wan2') cWan2++;
-      if (d._draftPolicy === 'wan1') cWan1++;
-      if (d.online) cOnline++;
+    if (!draft) return;
+    const list = buildRenderedDevices();
+    const counts = { all: list.length, online: 0, manual: 0, wan2: 0 };
+    const filtered = list.filter((d) => {
+      d.sel = [draft.manager.v4[d.mac] || 'auto', d._draftPolicy];
+      d.dest = d.sel.map((x, i) => (x === 'auto' ? autoRoute(d, i) : x));
+      if (d.online) counts.online++;
+      if (d.dest.includes('wan2')) counts.wan2++;
+      const manual = d.sel.some((x) => x !== 'auto');
+      if (manual) counts.manual++;
+      const match =
+        currentFilter === 'all' ||
+        (currentFilter === 'online'
+          ? d.online
+          : currentFilter === 'manual'
+            ? manual
+            : d.dest.includes(currentFilter));
+      return (
+        match &&
+        [d.name, d.ip, d.mac, d.interface].join(' ').toLowerCase().includes(searchQuery.trim().toLowerCase())
+      );
     });
-    els.cntAll.textContent = String(cAll);
-    els.cntWan2.textContent = String(cWan2);
-    els.cntWan1.textContent = String(cWan1);
-    els.cntOnline.textContent = String(cOnline);
-
-    var q = searchQuery.trim().toLowerCase();
-    var filtered = list.filter(function (d) {
-      if (currentFilter === 'wan2' && d._effective !== 'wan2') return false;
-      if (currentFilter === 'wan1' && d._draftPolicy !== 'wan1') return false;
-      if (currentFilter === 'online' && !d.online) return false;
-      if (q) {
-        var hay = (d.name + ' ' + d.ip + ' ' + d.mac + ' ' + d.interface).toLowerCase();
-        if (hay.indexOf(q) < 0) return false;
-      }
-      return true;
-    });
-
-    els.deviceList.innerHTML = '';
-    if (filtered.length === 0) {
-      var empty = document.createElement('div');
-      empty.className = 'empty';
-      empty.textContent = '当前筛选条件下暂无设备';
-      els.deviceList.appendChild(empty);
-      syncHeight();
-      return;
-    }
-
-    filtered.forEach(function (d) {
-      var row = document.createElement('div');
-      row.className =
-        'device-row' +
-        (d._effective === 'wan2' ? ' egress-wan2' : '') +
-        (d._draftPolicy === 'wan1' ? ' policy-wan1' : '');
-
-      var main = document.createElement('div');
-      main.className = 'dev-main';
-
-      var title = document.createElement('div');
-      title.className = 'dev-title';
-
-      var dot = document.createElement('span');
-      dot.className = 'dot ' + (d.online ? 'online' : 'offline');
-      title.appendChild(dot);
-
-      var nameEl = document.createElement('span');
-      nameEl.className = 'dev-name';
-      nameEl.textContent = d.name || d.ip || d.mac;
-      title.appendChild(nameEl);
-
-      if (d.stock_bound_wan2) {
-        title.appendChild(makeBadge('原厂绑定 WAN2', 'blue'));
-      }
-      if (d._overridden) {
-        title.appendChild(makeBadge('已由 WAN1 白名单覆盖', 'amber'));
-      } else if (d._effective === 'wan2') {
-        title.appendChild(makeBadge('IPv6 指定 WAN2', 'teal'));
-      }
-      if (d.is_custom_mac) {
-        title.appendChild(makeBadge('自定义 MAC', 'violet'));
-      }
-
-      var meta = document.createElement('div');
-      meta.className = 'dev-meta';
-      var parts = [];
-      if (d.ip) parts.push(d.ip);
-      parts.push(d.mac);
-      if (d.interface) parts.push(d.interface);
-      if (d.mangle_counter && d.mangle_counter.packets > 0) {
-        parts.push('已分流 ' + d.mangle_counter.packets + ' 包 · ' + formatBytes(d.mangle_counter.bytes));
-      }
-      parts.forEach(function (p) {
-        var sp = document.createElement('span');
-        sp.textContent = p;
-        meta.appendChild(sp);
-      });
-
-      main.appendChild(title);
-      main.appendChild(meta);
-
-      var actions = document.createElement('div');
-      actions.className = 'dev-actions';
-
-      ['IPv4', 'IPv6'].forEach((family, i) => {
-        const label = document.createElement('label'),
-          select = document.createElement('select');
-        label.textContent = family + ' ';
-        select.className = 'input';
-        select.setAttribute('aria-label', (d.name || d.mac) + ' ' + family);
-        for (const [value, name] of Object.entries({
-          auto: '自动',
-          wan1: '固定 WAN1',
-          wan2: '固定 WAN2',
-          block: '阻断公网',
-        }))
-          select.add(new Option(name, value));
-        select.value = i ? d._draftPolicy : draft.manager.v4[d.mac] || 'auto';
-        select.onchange = () => {
-          if (i) setDraftPolicy(d.mac, select.value);
+    for (const k in counts) el('cnt-' + k).textContent = counts[k];
+    const pages = Math.max(1, Math.ceil(filtered.length / limit));
+    page = Math.min(pages, Math.max(1, page));
+    const from = (page - 1) * limit;
+    el('range').textContent = filtered.length
+      ? from + 1 + '–' + Math.min(from + limit, filtered.length) + ' / ' + filtered.length + ' 台设备'
+      : '没有匹配的设备';
+    el('page').textContent = page + ' / ' + pages;
+    el('prev').disabled = page === 1;
+    el('next').disabled = page === pages;
+    const body = els.deviceList,
+      focus = document.activeElement?.dataset.focus;
+    const fragment = document.createDocumentFragment();
+    if (!filtered.length) fragment.append(node('div', 'empty', '没有找到设备，请更换筛选条件或搜索内容。'));
+    for (const d of filtered.slice(from, from + limit)) {
+      const entry = node('div', 'entry'),
+        row = node('div', 'gridrow'),
+        id = node('button', 'identity');
+      const ip = d.ip && d.ip !== '0.0.0.0' ? d.ip : '';
+      const title = d.name && d.name !== ip && d.name !== '0.0.0.0' ? d.name : '';
+      const tag = title || ip || '未命名设备';
+      const info = node('span', 'info'),
+        dot = node('i', 'dot ' + (d.online ? 'online' : 'offline'));
+      const desc =
+        title && ip ? ip : ip ? (d.stock_bound_wan2 ? '原厂绑定 WAN2' : d.online ? '在线' : '离线') : d.mac;
+      info.append(node('b', '', tag), node('small', '', desc));
+      id.append(dot, info);
+      id.dataset.focus = d.mac + '-info';
+      id.title = tag + ' · ' + (d.online ? '在线' : '离线');
+      id.setAttribute('aria-label', id.title + '，查看详情');
+      const details = node('div', 'meta');
+      details.hidden = !expanded.has(d.mac);
+      id.setAttribute('aria-expanded', !details.hidden);
+      id.onclick = () => {
+        details.hidden = !details.hidden;
+        if (details.hidden) expanded.delete(d.mac);
+        else expanded.add(d.mac);
+        id.setAttribute('aria-expanded', !details.hidden);
+        syncHeight();
+      };
+      const stats = d.mangle_counter;
+      const fields = [
+        d.online ? '在线' : '离线',
+        'MAC ' + d.mac,
+        d.interface,
+        d.stock_bound_wan2 ? '原厂绑定 WAN2' : '',
+        stats?.packets ? 'IPv6 标记 ' + stats.packets + ' 包 · ' + formatBytes(stats.bytes) : '',
+      ];
+      for (const f of fields) if (f) details.append(node('span', '', f));
+      const port = /^eth[1-4]$/.test(d.interface) ? 'LAN' + d.interface.slice(-1) : d.interface || '—';
+      row.append(id, node('span', 'port', port));
+      const actions = node('div', 'dev-actions');
+      for (const [i, family] of ['IPv4', 'IPv6'].entries()) {
+        const label = node('label'),
+          sel = node('select', d.dest[i]);
+        const auto = d.sel[i] === 'auto' ? d.dest[i] : '';
+        const autoText = auto ? '自动 · ' + (auto === 'block' ? '阻断' : auto.toUpperCase()) : '自动';
+        const labels = { auto: autoText, wan1: '固定 WAN1', wan2: '固定 WAN2', block: '阻断公网' };
+        for (const k in labels) sel.add(new Option(labels[k], k));
+        sel.value = d.sel[i];
+        sel.dataset.focus = d.mac + '-' + i;
+        sel.setAttribute('aria-label', tag + ' ' + family);
+        const route = state.sync.manager.Routes[i]?.[d.mac];
+        if (route && state.sync.ok)
+          details.append(
+            node('span', '', family + ' 当前规则 ' + (route === 'block' ? '阻断' : route.toUpperCase())),
+          );
+        sel.onchange = () => {
+          if (i) setDraftPolicy(d.mac, sel.value);
           else {
-            if (select.value === 'auto') delete draft.manager.v4[d.mac];
-            else draft.manager.v4[d.mac] = select.value;
+            if (sel.value === 'auto') delete draft.manager.v4[d.mac];
+            else draft.manager.v4[d.mac] = sel.value;
+            renderDevices();
             updateDirtyBar();
           }
         };
-        label.append(select);
+        label.append(node('span', '', family), sel);
         actions.append(label);
-        const route = state.sync.manager.Routes[i]?.[d.mac];
-        if (route && state.sync.ok)
-          meta.appendChild(
-            makeBadge(
-              family + ' 规则 ' + (route === 'block' ? '阻断' : route.toUpperCase()),
-              route === 'block' ? 'amber' : 'blue',
-            ),
-          );
-      });
-      row.appendChild(main);
-      row.appendChild(actions);
-      els.deviceList.appendChild(row);
-    });
-
+      }
+      row.append(actions);
+      entry.append(row, details);
+      fragment.append(entry);
+    }
+    body.replaceChildren(fragment);
+    if (focus)
+      Array.from(body.querySelectorAll('[data-focus]'))
+        .find((n) => n.dataset.focus === focus)
+        ?.focus({ preventScroll: true });
     syncHeight();
   }
 
   const el = (id) => document.getElementById(id);
+  function showPage(name) {
+    for (const btn of document.querySelectorAll('[data-page]')) {
+      const active = btn.dataset.page === name;
+      btn.setAttribute('aria-pressed', active);
+      el(btn.dataset.page).hidden = !active;
+    }
+    syncHeight();
+  }
+  for (const btn of document.querySelectorAll('[data-page]')) btn.onclick = () => showPage(btn.dataset.page);
+  el('mode-jump').onclick = () => showPage('settings');
+  el('prev').onclick = () => {
+    page--;
+    renderDevices();
+  };
+  el('next').onclick = () => {
+    page++;
+    renderDevices();
+  };
+  el('add').onclick = () => {
+    el('custom').hidden = !el('custom').hidden;
+    el('add').setAttribute('aria-expanded', !el('custom').hidden);
+    if (!el('custom').hidden) els.customMacInput.focus();
+    syncHeight();
+  };
+  for (const n of document.querySelectorAll('details')) n.addEventListener('toggle', syncHeight);
   let target = false;
   for (let i = 1; i <= 4; i++) {
     el('uplink').add(new Option('LAN' + i, i));
@@ -484,15 +494,18 @@
       dual: 'WAN2 双栈检查通过，设备实际出口需单独验证。',
       unknown: '无法读取原厂状态。',
     }[status.Recovery];
-    const changed=status.Changes?.length?'与关闭前不同，请复核'+status.Changes.join('、')+'。':'';
-    el('recovery').textContent = changed+recovery;
+    const changed = status.Changes?.length ? '与关闭前不同，请复核' + status.Changes.join('、') + '。' : '';
+    el('recovery').textContent = changed + recovery;
     el('recovery').hidden = !changed && ['dual', 'unknown'].includes(status.Recovery);
     const rt = status.Runtime;
     el('stock-links').hidden = !rt?.Main;
     if (rt?.Main) {
       const role = (id, iface, up) => [id, iface, up ? '已连接' : '未连接'].filter(Boolean).join(' · ');
-      el('stock-links').textContent = '原厂链路　WAN1 ' + role(rt.Main, rt.MainIface, rt.MainUp)
-        + '　/　WAN2 ' + role(rt.Second, rt.SecondIface, rt.SecondUp);
+      el('stock-links').textContent =
+        '原厂链路　WAN1 ' +
+        role(rt.Main, rt.MainIface, rt.MainUp) +
+        '　/　WAN2 ' +
+        role(rt.Second, rt.SecondIface, rt.SecondUp);
     }
     el('stock').textContent = !h.Known
       ? '原厂状态未知'
@@ -519,6 +532,24 @@
       }),
     );
     el('mode').value = m.mode;
+    el('mode-jump').textContent = '默认 · ' + el('mode').selectedOptions[0].text;
+    el('follow').hidden = m.mode !== 'stock';
+    el('fallback').hidden = m.mode === 'stock';
+    el('probe-note').hidden = !m.probe;
+
+    for (const [idx, id] of ['primary-state', 'secondary-state'].entries()) {
+      el(id).replaceChildren(
+        ...[0, 2].map((offset) => {
+          const q = status.Links[idx + offset],
+            family = offset ? 'IPv6' : 'IPv4';
+          const label = q.Ready ? '就绪' : '未就绪';
+          const n = node('span', q.Ready ? 'ok' : 'down', family + (q.Ready ? '' : ' 异常'));
+          n.title = family + ' ' + label + (q.RTT ? ' · ' + q.RTT + ' ms' : '');
+          n.setAttribute('aria-label', n.title);
+          return n;
+        }),
+      );
+    }
     el('ports').hidden = m.mode !== 'port';
     for (const box of el('ports').querySelectorAll('input')) {
       box.disabled = Number(box.value) === h.Port && !m.ports.includes(h.Port);
@@ -552,7 +583,7 @@
       : on && m.mode === 'port' && m.ports.includes(port)
         ? '冲突：此口已选为设备入口'
         : h.Enabled === on && (!on || port === h.Port)
-          ? changed+recovery
+          ? changed + recovery
           : '待在原厂页面' + (on ? '开启 WAN2 并选择 LAN' + port : '关闭 WAN2');
     tick();
   }
@@ -586,19 +617,26 @@
         end = m.PauseUntil;
       el('pause').disabled =
         pauseBusy || !!m.Pending || (!end && (!state.sync.ok || m.Recovery !== 'dual' || isDirty()));
+      el('secondary-label').textContent = end
+        ? '转发暂停'
+        : m.Hardware.Known && m.Hardware.Enabled
+          ? '副线路 · LAN' + m.Hardware.Port
+          : m.Hardware.Known
+            ? '已关闭'
+            : '副线路';
       el('pause').textContent = end ? '立即恢复' : '暂停出站';
       el('flow').textContent = end
         ? 'WAN2 公网转发 · ' +
           (m.Error ? '规则异常，请检查' : Math.max(0, Math.ceil((end - Date.now()) / 1000)) + ' 秒后恢复')
         : 'WAN2 公网转发';
       if (!saving) els.saveBtn.disabled = !!end;
+      if (!saving) els.saveBtn.textContent = end ? '需先恢复转发' : '试用策略';
     }
     const until = state?.sync.manager.Pending;
     el('trial').classList.toggle('hidden', !until);
     if (until && !saving && Math.floor(Date.now() / 1000) === until + 1 && !document.hidden && timer)
       loadState(false, false);
-    for (const panel of document.querySelectorAll('main > section:not(#trial):not(:first-child)'))
-      panel.inert = !!until;
+    el('workspace').inert = !state || !!until;
     if (until)
       el('remaining').textContent =
         '试用中 · ' + Math.max(0, until - Math.floor(Date.now() / 1000)) + ' 秒后恢复';
@@ -636,13 +674,14 @@
   function applyState(nextState, preserveDraft) {
     const dirty = isDirty() && !state?.sync.manager.Pending;
     state = nextState;
-    if (!preserveDraft || !draft || !dirty) {
+    if (!preserveDraft || !draft || !dirty || state.sync.manager.Pending) {
       draft = cloneConfig(nextState.config);
       renderSettings();
     }
     manager();
     renderMetrics();
-    renderDevices();
+    if (!preserveDraft || !els.deviceList.contains(document.activeElement) || state.sync.manager.Pending)
+      renderDevices();
     updateDirtyBar();
   }
 
@@ -724,6 +763,7 @@
   });
 
   els.devSearch.addEventListener('input', function () {
+    page = 1;
     searchQuery = els.devSearch.value || '';
     renderDevices();
   });
@@ -731,9 +771,11 @@
   els.filterTabs.addEventListener('click', function (ev) {
     var btn = ev.target.closest('button[data-filter]');
     if (!btn) return;
+    page = 1;
     currentFilter = btn.dataset.filter;
     Array.prototype.forEach.call(els.filterTabs.querySelectorAll('.tab'), function (t) {
       t.classList.toggle('active', t === btn);
+      t.setAttribute('aria-pressed', t === btn);
     });
     renderDevices();
   });
@@ -741,14 +783,20 @@
   els.addMacBtn.addEventListener('click', function () {
     var mac = normalizeMac(els.customMacInput.value);
     if (!mac) {
-      toast('请输入合法 MAC 地址（如 02:aa:bb:cc:dd:ee）', 'err');
+      el('custom-error').textContent = '请检查 MAC 地址格式';
       return;
     }
     if (draft && draft.wan1_devices.indexOf(mac) >= 0) {
       toast('该 MAC 原在 WAN1 白名单中，已自动互斥切换为固定 WAN2', 'ok');
     }
+    el('custom-error').textContent = '';
+    el('custom').hidden = true;
+    el('add').setAttribute('aria-expanded', 'false');
+    els.devSearch.value = searchQuery = mac;
+    els.filterTabs.querySelector('[data-filter=all]').click();
     setDraftPolicy(mac, 'wan2');
     els.customMacInput.value = '';
+    els.devSearch.focus();
   });
 
   els.optFollowStock.addEventListener('change', function () {
@@ -798,7 +846,13 @@
 
   loadState(false, false);
   pollTimer = setInterval(function () {
-    if (!document.hidden && !saving) {
+    if (
+      !document.hidden &&
+      !saving &&
+      !pauseBusy &&
+      (state?.sync.manager.Pending ||
+        !document.activeElement?.matches('select:focus-visible,input:focus-visible'))
+    ) {
       loadState(false, false);
     }
   }, 15000);

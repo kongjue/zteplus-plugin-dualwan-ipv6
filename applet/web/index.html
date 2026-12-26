@@ -1,198 +1,225 @@
 <!doctype html>
 <html lang="zh-CN">
-<head>
-  <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width,initial-scale=1">
-  <title>双WAN管理</title>
-  <link rel="stylesheet" href="/api/v1/rpkg-sdk/theme.css">
-  <link rel="stylesheet" href="app.css">
-  <script src="/api/v1/rpkg-sdk/bridge.js" defer></script>
-  <script src="app.js" defer></script>
-</head>
-<body>
-  <main class="stack">
-    <!-- 顶部状态总览 -->
-    <section class="card">
-      <div class="card-head">
-        <div>
-          <div class="row wrap title-row">
-            <h1>双WAN管理</h1>
-            <span id="status-badge" class="badge muted">读取中</span>
-            <span id="mock-badge" class="badge amber hidden">本地预览</span>
-          </div>
-          <p class="muted subtitle">SR1010 · v3.0.0　管理双栈出站与 NAT66，不提供公网入站。</p>
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <title>双WAN管理</title>
+    <link rel="stylesheet" href="/api/v1/rpkg-sdk/theme.css" />
+    <link rel="stylesheet" href="app.css?v=3.0.1" />
+    <script src="/api/v1/rpkg-sdk/bridge.js" defer></script>
+    <script src="app.js?v=3.0.1" defer></script>
+  </head>
+  <body>
+    <main>
+      <header class="bar">
+        <div class="tools">
+          <h1>双WAN管理</h1>
+          <span id="status-badge" class="badge">读取中</span
+          ><span id="mock-badge" class="badge amber hidden">预览</span>
         </div>
-        <div class="row wrap">
-          <button id="refresh-btn" class="btn" type="button">刷新</button>
-          <button id="sync-btn" class="btn primary" type="button">立即同步</button>
+        <div class="tools">
+          <small id="last-sync"></small
+          ><button class="quiet" id="refresh-btn">
+            <svg viewBox="0 0 24 24"><path d="M20 11a8 8 0 1 0-2 6M20 4v7h-7" /></svg>刷新
+          </button>
         </div>
-      </div>
-
-      <div id="error-banner" class="hint red hidden"></div>
-
-      <div class="metrics">
-        <div class="metric">
-          <small>WAN1 主出口</small>
-          <strong id="m-wan1">-</strong>
-          <span id="m-wan1-sub" class="metric-sub muted">自动探测</span>
+      </header>
+      <div class="hidden notice" role="alert" id="error-banner"></div>
+      <div id="recovery" class="notice" hidden></div>
+      <div class="lines">
+        <div class="line">
+          <svg viewBox="0 0 24 24">
+            <circle cx="12" cy="12" r="9" />
+            <ellipse cx="12" cy="12" rx="4" ry="9" />
+            <path d="M3 12h18" />
+          </svg>
+          <div><b>WAN1</b><small>主线路</small></div>
+          <div id="primary-state" class="protocols"></div>
         </div>
-        <div class="metric">
-          <small>WAN2 第二出口</small>
-          <strong id="m-wan2">-</strong>
-          <span id="m-wan2-sub" class="metric-sub muted">等待探测</span>
-        </div>
-        <div class="metric">
-          <small>IPv6 设备标记 · 不含端口与均衡</small>
-          <strong id="m-w2-count">-</strong>
-          <span id="m-w2-traffic" class="metric-sub muted">0 包 · 0 B</span>
-        </div>
-        <div class="metric">
-          <small>原厂 Bug 防护</small>
-          <strong id="m-bug-state">-</strong>
-          <span id="m-bug-sub" class="metric-sub muted">V6LanBindWan</span>
+        <div class="line second">
+          <svg viewBox="0 0 24 24"><path d="M3 6h18v9H3zM7 10v1m5-1v1m5-1v1M12 15v4m-6 0h12" /></svg>
+          <div><b>WAN2</b><small id="secondary-label">副线路</small></div>
+          <div id="secondary-state" class="protocols"></div>
         </div>
       </div>
-
-      <div class="row wrap between foot-meta">
-        <span id="nat-summary" class="muted">NAT66 伪装：-</span>
-        <span id="last-sync" class="muted">上次同步：-</span>
-      </div>
-    </section>
-
-    <!-- 未保存变更提示条 -->
-    <section class="card manager">
-      <div class="row wrap between"><h2>出站分流</h2><span id="stock" class="badge muted"></span></div>
-      <div id="quality"></div>
-      <p class="muted" id="stock-links" hidden></p>
-      <div class="row wrap between">
-        <div><strong id="flow">WAN2 公网转发</strong><p class="muted">暂停 10 分钟后自动恢复。仅拦截从 LAN 转发至 WAN2 的公网流量，原厂接口保持在线，管理网段和路由器自身流量除外。</p></div>
-        <button id="pause" type="button" class="btn" disabled>暂停出站</button>
-      </div>
-      <p id="recovery" role="status" hidden></p>
-      <div class="row wrap">
-        <label>默认策略 <select id="mode" class="input"><option value="stock">跟随原厂</option><option value="device">指定设备</option><option value="port">按 LAN 口</option><option value="balance">按设备加权</option></select></label>
-        <label id="weight">WAN2 权重 <input type="range" min="1" max="99" id="ratio"><output id="share"></output></label>
-        <div id="ports">走 WAN2 的设备入口 </div>
-      </div>
-      <p id="hint" class="muted"></p>
-      <div class="row wrap">
-        <label><input id="failover" type="checkbox"> 自动分配的设备故障切线，恢复后切回</label>
-        <label><input id="probe" type="checkbox"> 启用双栈 Ping 探测</label>
-      </div>
-      <p class="muted">默认检查路由。启用探测后通过各出口访问 223.5.5.5 和 2400:3200::1，连续失败 3 次判离线，成功 2 次恢复。单点探测可能误判，切线会中断已有连接。</p>
-      <details id="hardware">
-        <summary>WAN2 开关与上联口 · 原厂设置向导</summary>
-        <div class="row wrap"><label>目标状态 <select id="enabled" class="input"><option value="1">开启</option><option value="0">关闭</option></select></label>
-          <label>接入 CPE 的网口 <select id="uplink" class="input"></select></label>
-          <a class="btn" id="admin" target="_blank" rel="noopener noreferrer">前往中兴管理页 ↗</a></div>
-        <p id="check"></p><p class="muted">请在原厂双 WAN 页面完成更改并核对拨号、DNS 和接线。不要占用 NAS 或当前管理设备的端口。更改可能断网，不受插件试用回退保护。每 15 秒回读。</p>
-      </details>
-    </section>
-    <section id="trial" class="card dirty-bar hidden"><div class="row wrap between"><strong id="remaining"></strong><div class="row"><button id="undo" class="btn">立即恢复</button><button id="keep" class="btn primary">确认保留</button></div></div></section>
-    <section id="dirty-bar" class="card dirty-bar hidden">
-      <div class="row wrap between">
-        <div class="row wrap">
-          <span class="badge amber">有未保存更改</span>
-          <span class="muted">仅试用插件策略，90 秒未确认将恢复。</span>
-        </div>
-        <div class="row wrap">
-          <button id="discard-btn" class="btn" type="button">撤销</button>
-          <button id="save-btn" class="btn primary" type="button">试用策略</button>
+      <div class="bar notice hidden" id="trial" role="status">
+        <strong id="remaining"></strong>
+        <div class="tools">
+          <button id="undo" class="btn">立即恢复</button
+          ><button id="keep" class="btn primary">确认保留</button>
         </div>
       </div>
-    </section>
-
-    <!-- 设备出口策略（三态互斥） -->
-    <section class="card">
-      <div class="card-head">
-        <div>
-          <h2>设备出口策略</h2>
-          <p class="muted">设备指定优先于端口和均衡。固定出口不可用时阻断该协议，自动分配遵循上方策略。</p>
-        </div>
-        <div class="row wrap">
-          <input id="dev-search" class="input search-input" type="search" placeholder="搜索设备名 / IP / MAC">
+      <div class="bar notice hidden" id="dirty-bar">
+        <strong>更改未生效，试用 90 秒后自动恢复</strong>
+        <div class="tools">
+          <button class="btn" id="discard-btn">撤销</button
+          ><button class="btn primary" id="save-btn">试用策略</button>
         </div>
       </div>
-
-      <div class="row wrap between filter-bar">
-        <div id="filter-tabs" class="tabs" role="tablist">
-          <button type="button" class="tab active" data-filter="all">全部 <span id="cnt-all">0</span></button>
-          <button type="button" class="tab" data-filter="wan2">IPv6 指定 WAN2 <span id="cnt-wan2">0</span></button>
-          <button type="button" class="tab" data-filter="wan1">IPv6 固定 WAN1 <span id="cnt-wan1">0</span></button>
-          <button type="button" class="tab" data-filter="online">仅在线 <span id="cnt-online">0</span></button>
-        </div>
-        <span class="muted legend-text">统计按 IPv6 设备规则计算，不代表实测出口</span>
-      </div>
-
-      <div id="device-list" class="device-list"></div>
-
-      <div class="inset add-mac-box">
-        <div class="row wrap between">
-          <div class="add-mac-label">
-            <strong>添加离线设备（初始 IPv6 走 WAN2）</strong>
-            <span class="muted">用于暂未出现在设备列表中的 Docker 容器或离线设备；若已在 WAN1 白名单中会自动提示互斥。</span>
-          </div>
-          <div class="row wrap add-mac-form">
-            <input id="custom-mac-input" class="input mac-input" type="text" placeholder="如 02:aa:bb:cc:dd:ee">
-            <button id="add-mac-btn" class="btn" type="button">添加到 WAN2</button>
-          </div>
-        </div>
-      </div>
-    </section>
-
-    <!-- 策略开关与高级设置 -->
-    <section class="card">
-      <div class="card-head">
-        <div>
-          <h2>分流策略与 Bug 防护</h2>
-          <p class="muted">修改开关或高级参数后点击顶部「试用策略」。</p>
-        </div>
-      </div>
-
-      <div class="setting-list">
-        <label class="setting-item" for="opt-follow-stock">
-          <div>
-            <strong>自动跟随原厂双 WAN 策略（设备绑定 / 端口绑定）</strong>
-            <p class="muted">设备绑定模式下自动为原厂已绑定的 WAN2 设备开启第二出口 IPv6；端口绑定模式下自动补齐 WAN2 出站 NAT66 伪装。</p>
-          </div>
-          <input id="opt-follow-stock" class="switch" type="checkbox">
-        </label>
-
-        <label class="setting-item" for="opt-clean-bug">
-          <div>
-            <strong>兼容修复：自动清理原厂 V6LanBindWan 无条件误打标 Bug（星云 MAX 实测）</strong>
-            <p class="muted">星云 MAX（SR1010 V1.0.0.2B7.8000）保存「设备绑定」时会误写无条件 <code>-A V6LanBindWan -j MARK --set-xmark 0x3/0xff</code> 导致全屋主出口 IPv6 断网。开启后每 15 秒精准清理该裸规则；无此 Bug 固件自动跳过。</p>
-          </div>
-          <input id="opt-clean-bug" class="switch" type="checkbox">
-        </label>
-      </div>
-
-      <details id="advanced-details" class="advanced-box">
-        <summary>高级设置与底层规则诊断</summary>
-        <div class="advanced-body stack">
-          <div class="form-grid">
-            <div class="field">
-              <label for="opt-wan2-iface">手动指定 WAN2 网卡（留空自动探测，推荐）</label>
-              <input id="opt-wan2-iface" class="input" type="text" placeholder="留空自动从 ip -6 rule 探测（如 nbif1 / ppp1）">
-              <small class="muted">仅在自动探测结果与实际第二出口不符时填写。</small>
+      <div class="surface" id="workspace" inert>
+        <nav aria-label="管理页面">
+          <button data-page="devices" aria-pressed="true">设备分流</button>
+          <button data-page="settings" aria-pressed="false">分流设置</button>
+          <button data-page="diagnostics" aria-pressed="false">线路诊断</button>
+          <button id="mode-jump" class="quiet"></button>
+        </nav>
+        <section id="devices">
+          <div class="bar toolbar">
+            <div id="filter-tabs" class="tools" role="group" aria-label="筛选设备">
+              <button class="tab active" data-filter="all" aria-pressed="true">
+                全部 <span id="cnt-all"></span>
+              </button>
+              <button class="tab" data-filter="online">在线 <span id="cnt-online"></span></button>
+              <button class="tab" data-filter="wan2" title="任一协议指定 WAN2 或匹配已知 WAN2 策略">
+                WAN2 <span id="cnt-wan2"></span>
+              </button>
+              <button class="tab" data-filter="manual" title="手动为设备设置过 IPv4 或 IPv6 策略">
+                手动 <span id="cnt-manual"></span>
+              </button>
             </div>
-            <div class="field">
-              <label for="opt-strict-ula">单设备 ULA 防回落保护（选填）</label>
-              <input id="opt-strict-ula" class="input" type="text" placeholder="如 fde6:xxxx:xxxx::249（不带 /128）">
-              <small class="muted">在 FORWARD 链阻断该 ULA 经非 WAN2 接口漏出，防止特定容器回落主宽带。</small>
+            <div class="tools search">
+              <input
+                type="search"
+                id="dev-search"
+                aria-label="搜索设备"
+                placeholder="搜索名称、IP 或 MAC"
+              /><button class="btn" id="add" aria-expanded="false">＋ 添加</button>
             </div>
           </div>
-
-          <div class="diag-wrap">
-            <div class="row wrap between">
-              <strong>底层 ip6tables 与路由诊断</strong>
-              <button id="diag-btn" class="btn" type="button">读取底层规则</button>
-            </div>
-            <pre id="diag-output" class="diag-pre hidden"></pre>
+          <div id="custom" class="tools" hidden>
+            <input
+              id="custom-mac-input"
+              autocomplete="off"
+              aria-label="新设备 MAC"
+              placeholder="02:aa:bb:cc:dd:ee"
+            /><button id="add-mac-btn" class="btn primary">IPv6 指定 WAN2</button
+            ><small id="custom-error" role="alert"></small>
           </div>
-        </div>
-      </details>
-    </section>
-  </main>
-</body>
+          <div class="gridrow columns">
+            <span>设备</span><span>接入</span><span>IPv4 策略</span><span>IPv6 策略</span>
+          </div>
+          <div id="device-list"></div>
+          <footer class="bar">
+            <small id="range" aria-live="polite"></small>
+            <div class="tools">
+              <button class="quiet" id="prev">上一页</button><span id="page"></span
+              ><button class="quiet" id="next">下一页</button>
+            </div>
+          </footer>
+        </section>
+        <section id="settings" hidden>
+          <div class="group">
+            <h2>默认分流</h2>
+            <p>设备手动策略优先。固定线路不可用时，该协议停止转发。</p>
+            <div class="option">
+              <div>
+                <b>分流方式</b>
+                <p id="hint"></p>
+              </div>
+              <select aria-label="默认策略" id="mode">
+                <option value="stock">跟随原厂</option>
+                <option value="device">指定设备</option>
+                <option value="port">按 LAN 口</option>
+                <option value="balance">按设备加权</option>
+              </select>
+            </div>
+            <div id="ports" class="tools" hidden>使用 WAN2 的端口</div>
+            <label class="option" id="weight" hidden
+              >WAN2 权重<input id="ratio" type="range" min="1" max="99" /><output id="share"></output
+            ></label>
+            <label class="option" id="follow"
+              ><span><b>跟随原厂设备绑定</b><small>为绑定到 WAN2 的设备同步 IPv6 出口。</small></span
+              ><input class="toggle" type="checkbox" id="opt-follow-stock"
+            /></label>
+            <label class="option" id="fallback" hidden
+              ><span
+                ><b>故障时切换线路</b
+                ><small>自动分配的设备在恢复后切回。固定出口不可用时阻断对应协议。</small></span
+              ><input class="toggle" type="checkbox" id="failover"
+            /></label>
+            <label class="option"
+              ><span
+                ><b>双栈 Ping 探测</b
+                ><small>默认仅检查路由。开启后连续失败 3 次判离线，成功 2 次恢复。</small></span
+              ><input class="toggle" type="checkbox" id="probe"
+            /></label>
+            <small id="probe-note" hidden
+              >探测 223.5.5.5 和 2400:3200::1。对方限制 Ping 时可能误判，切线可能中断连接。</small
+            >
+          </div>
+          <div class="group">
+            <h2>WAN2 管理</h2>
+            <div class="option">
+              <div>
+                <b id="flow">WAN2 公网转发</b>
+                <p>仅暂停局域网经 WAN2 的公网转发，10 分钟后恢复。保留原厂接口。</p>
+              </div>
+              <button class="btn" id="pause" disabled>暂停出站</button>
+            </div>
+            <details id="hardware">
+              <summary>原厂开关与上联口 <small id="stock"></small></summary>
+              <p>这里只核对目标状态。请在中兴管理页完成更改，换口可能断网，无法通过插件回滚。</p>
+              <div class="tools form">
+                <label
+                  >目标状态<select id="enabled">
+                    <option value="1">开启</option>
+                    <option value="0">关闭</option>
+                  </select></label
+                ><label>上联口<select id="uplink"></select></label
+                ><a class="btn" id="admin" target="_blank" rel="noopener noreferrer">中兴管理页 ↗</a>
+              </div>
+              <p id="check"></p>
+            </details>
+          </div>
+          <div class="group">
+            <details id="advanced-details">
+              <summary>高级设置</summary>
+              <label class="option"
+                ><span
+                  ><b>修复原厂 IPv6 误分流</b
+                  ><small>每 15 秒检查并清理 V6LanBindWan 中无条件标记 WAN2 的规则。</small></span
+                ><input class="toggle" type="checkbox" id="opt-clean-bug"
+              /></label>
+              <label class="option"
+                >指定 WAN2 网卡<input id="opt-wan2-iface" placeholder="留空自动识别"
+              /></label>
+              <label class="option"
+                ><span>严格保护的 ULA<small>仅允许该地址通过 WAN2 访问公网。</small></span
+                ><input id="opt-strict-ula" placeholder="fd00::249"
+              /></label>
+            </details>
+          </div>
+        </section>
+        <section id="diagnostics" hidden>
+          <div class="group">
+            <div class="bar">
+              <h2>连接质量</h2>
+              <button class="btn" id="sync-btn">同步规则</button>
+            </div>
+            <div id="quality"></div>
+            <p id="stock-links"></p>
+          </div>
+          <div class="group">
+            <h2>接口与计数</h2>
+            <dl>
+              <dt>WAN1</dt>
+              <dd><b id="m-wan1"></b> <small id="m-wan1-sub"></small></dd>
+              <dt>WAN2</dt>
+              <dd><b id="m-wan2"></b> <small id="m-wan2-sub"></small></dd>
+              <dt>IPv6 设备标记</dt>
+              <dd><b id="m-w2-count"></b> <small id="m-w2-traffic"></small></dd>
+              <dt>误分流防护</dt>
+              <dd><b id="m-bug-state"></b> <small id="m-bug-sub"></small></dd>
+            </dl>
+            <p id="nat-summary"></p>
+          </div>
+          <div class="group">
+            <button class="btn" id="diag-btn">读取底层规则</button>
+            <pre class="hidden" id="diag-output"></pre>
+          </div>
+        </section>
+      </div>
+      <div id="message" class="notice" role="status" hidden></div>
+    </main>
+  </body>
 </html>

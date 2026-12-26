@@ -2,9 +2,17 @@
 
 适用于中兴星云 MAX（SR1010）的 ZTEPlus 插件。在一个页面为设备分别设置 IPv4 和 IPv6 出口，按 LAN 口分流或按设备加权分配。支持 WAN2 出站 NAT66、故障切换和 90 秒配置试用。
 
-[下载 v3.0.0 正式版](https://github.com/kongjue/zteplus-plugin-dualwan-ipv6/releases/tag/v3.0.0) · [v2.0.0 旧版](https://github.com/kongjue/zteplus-plugin-dualwan-ipv6/releases/tag/v2.0.0) · [旧版使用说明](https://github.com/kongjue/zteplus-plugin-dualwan-ipv6/blob/v2.0.0/README.md)
+[下载 v3.0.1 正式版](https://github.com/kongjue/zteplus-plugin-dualwan-ipv6/releases/tag/v3.0.1) · [v2.0.0 旧版](https://github.com/kongjue/zteplus-plugin-dualwan-ipv6/releases/tag/v2.0.0) · [旧版使用说明](https://github.com/kongjue/zteplus-plugin-dualwan-ipv6/blob/v2.0.0/README.md)
 
-> **v3.0.0** 已通过本地测试，尚未完成真机切线和重启验证。WAN2 物理开关和换口仍需在原厂页面操作。其他机型未验证。
+> **v3.0.1** 已通过本地测试，尚未完成真机切线和重启验证。WAN2 物理开关和换口仍需在原厂页面操作。其他机型未验证。
+
+## v3.0.1 界面更新
+
+- **设备分流**为默认首页。按名称、IP 或 MAC 搜索设备，分别设置 IPv4 和 IPv6 策略。每页显示 8 台设备，点击设备名可展开详情。
+- **分流设置**集中管理默认策略、故障切换、探测和 WAN2 转发。仅在对应模式下显示端口或权重。
+- **线路诊断**显示连接质量、接口信息、分流计数和底层规则。
+
+本次更新保留原插件 ID 和分流逻辑。前端资源链接带有版本号，减少升级后浏览器混用旧脚本和新页面的情况。
 
 ## 安装与升级
 
