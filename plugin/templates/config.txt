@@ -1,7 +1,0 @@
-FOLLOW_STOCK_BIND={{ .follow_stock_bind }}
-CLEAN_V6_BUG={{ .clean_v6_bug }}
-WAN2_IFACE_OVERRIDE={{ .wan2_iface }}
-STRICT_ULA={{ .strict_ula }}
-WAN2_DEVICES={{ json .wan2_devices }}
-WAN1_DEVICES={{ json .wan1_devices }}
-EXTRA_WAN2_MACS={{ .extra_wan2_macs }}

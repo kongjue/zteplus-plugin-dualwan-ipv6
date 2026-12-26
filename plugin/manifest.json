@@ -2,37 +2,49 @@
   "format": 1,
   "id": "dualwan-ipv6",
   "name": "星云 MAX 双 WAN IPv6 分流（NAT66）",
-  "version": "1.0.0",
-  "revision": 1,
-  "arch": "any",
-  "kind": "service",
-  "author": "kongjue",
+  "version": "2.0.0",
+  "revision": 2,
   "min_host_version": "2.1.0",
-  "description": "专为中兴星云 MAX（SR1010）双 WAN 实测优化的第二出口（WAN2 / 5G CPE）IPv6 NAT66 出站分流：自动跟随设备绑定与端口绑定、补齐 WAN2 出站伪装、自动清理原厂 V6LanBindWan 无条件误打标 Bug，支持主出口白名单与负载均衡指定设备。其他中兴双 WAN 机型未实测；仅做出站分流，不含公网入站。",
-  "entry": "bin/run.sh",
-  "reload": "bin/sync.sh",
+  "description": "专为中兴星云 MAX（SR1010）双 WAN 实测优化的第二出口（WAN2 / 5G CPE）IPv6 NAT66 出站分流：内置原生界面与三态互斥设备策略（跟随原厂 / 固定 WAN1 / 固定 WAN2）、实时分流计数、自动补齐 WAN2 出站伪装、自动清理原厂 V6LanBindWan 无条件误打标 Bug。其他中兴双 WAN 机型未实测；仅做出站分流，不含公网入站。",
+  "author": "kongjue",
+  "arch": "arm64",
+  "kind": "service",
+  "entry": "bin/dualwan-ipv6",
+  "entry_mode": "xz_runtime",
+  "stop": "bin/down.sh",
   "restart": "on_failure",
-  "memory_mb": 12,
+  "memory_mb": 20,
+  "cpu_affinity": "auto",
   "privileged": true,
-  "mcp": {
-    "expose_status": true
-  },
+  "host_api": [
+    "devices:read",
+    "events:sub",
+    "summary:write"
+  ],
   "network": {
-    "net_up": "bin/up.sh",
     "net_down": "bin/down.sh"
+  },
+  "web_ui": {
+    "unix_socket": true,
+    "path": "/",
+    "mount": "menu",
+    "title": "双 WAN IPv6"
+  },
+  "healthcheck": {
+    "http_path": "/api/health",
+    "interval_s": 30,
+    "timeout_s": 3,
+    "retries": 3
   },
   "actions": [
     {
       "id": "status",
-      "label": "查看双 WAN IPv6 状态与计数",
+      "label": "查看底层规则",
       "command": "bin/status.sh",
-      "timeout_s": 8
-    },
-    {
-      "id": "sync",
-      "label": "立即同步规则",
-      "command": "bin/sync.sh",
-      "timeout_s": 8
+      "timeout_s": 10
     }
-  ]
+  ],
+  "mcp": {
+    "expose_status": true
+  }
 }

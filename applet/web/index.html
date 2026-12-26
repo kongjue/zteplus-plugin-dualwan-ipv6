@@ -1,0 +1,169 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>星云 MAX 双 WAN IPv6 分流</title>
+  <link rel="stylesheet" href="/api/v1/rpkg-sdk/theme.css">
+  <link rel="stylesheet" href="app.css">
+  <script src="/api/v1/rpkg-sdk/bridge.js" defer></script>
+  <script src="app.js" defer></script>
+</head>
+<body>
+  <main class="stack">
+    <!-- 顶部状态总览 -->
+    <section class="card">
+      <div class="card-head">
+        <div>
+          <div class="row wrap title-row">
+            <h1>星云 MAX 双 WAN IPv6 分流（NAT66）</h1>
+            <span id="status-badge" class="badge muted">读取中</span>
+            <span id="mock-badge" class="badge amber hidden">本地预览</span>
+          </div>
+          <p class="muted subtitle">仅在星云 MAX（SR1010）实测，负责第二出口 IPv6 出站分流、NAT66 伪装与原厂 V6LanBindWan 误打标 Bug 防护（不含公网入站）。</p>
+        </div>
+        <div class="row wrap">
+          <button id="refresh-btn" class="btn" type="button">刷新</button>
+          <button id="sync-btn" class="btn primary" type="button">立即同步</button>
+        </div>
+      </div>
+
+      <div id="error-banner" class="hint red hidden"></div>
+
+      <div class="metrics">
+        <div class="metric">
+          <small>WAN1 主出口</small>
+          <strong id="m-wan1">-</strong>
+          <span id="m-wan1-sub" class="metric-sub muted">自动探测</span>
+        </div>
+        <div class="metric">
+          <small>WAN2 第二出口</small>
+          <strong id="m-wan2">-</strong>
+          <span id="m-wan2-sub" class="metric-sub muted">等待探测</span>
+        </div>
+        <div class="metric">
+          <small>WAN2 分流生效</small>
+          <strong id="m-w2-count">-</strong>
+          <span id="m-w2-traffic" class="metric-sub muted">0 包 · 0 B</span>
+        </div>
+        <div class="metric">
+          <small>原厂 Bug 防护</small>
+          <strong id="m-bug-state">-</strong>
+          <span id="m-bug-sub" class="metric-sub muted">V6LanBindWan</span>
+        </div>
+      </div>
+
+      <div class="row wrap between foot-meta">
+        <span id="nat-summary" class="muted">NAT66 伪装：-</span>
+        <span id="last-sync" class="muted">上次同步：-</span>
+      </div>
+    </section>
+
+    <!-- 未保存变更提示条 -->
+    <section id="dirty-bar" class="card dirty-bar hidden">
+      <div class="row wrap between">
+        <div class="row wrap">
+          <span class="badge amber">有未保存更改</span>
+          <span class="muted">点击「保存并立即生效」后将同步写入配置并更新路由器 ip6tables 规则。</span>
+        </div>
+        <div class="row wrap">
+          <button id="discard-btn" class="btn" type="button">撤销</button>
+          <button id="save-btn" class="btn primary" type="button">保存并立即生效</button>
+        </div>
+      </div>
+    </section>
+
+    <!-- 设备出口策略（三态互斥） -->
+    <section class="card">
+      <div class="card-head">
+        <div>
+          <h2>设备 IPv6 出口策略</h2>
+          <p class="muted">每台设备为严格三态互斥：<strong>跟随原厂</strong>、<strong>固定 WAN1</strong>、<strong>固定 WAN2</strong>，切换即自动互斥，绝不冲突。</p>
+        </div>
+        <div class="row wrap">
+          <input id="dev-search" class="input search-input" type="search" placeholder="搜索设备名 / IP / MAC">
+        </div>
+      </div>
+
+      <div class="row wrap between filter-bar">
+        <div id="filter-tabs" class="tabs" role="tablist">
+          <button type="button" class="tab active" data-filter="all">全部 <span id="cnt-all">0</span></button>
+          <button type="button" class="tab" data-filter="wan2">走 WAN2 <span id="cnt-wan2">0</span></button>
+          <button type="button" class="tab" data-filter="wan1">固定 WAN1 <span id="cnt-wan1">0</span></button>
+          <button type="button" class="tab" data-filter="online">仅在线 <span id="cnt-online">0</span></button>
+        </div>
+        <span class="muted legend-text">固定 WAN1 为最高优先级白名单，可覆盖原厂 WAN2 绑定</span>
+      </div>
+
+      <div id="device-list" class="device-list"></div>
+
+      <div class="inset add-mac-box">
+        <div class="row wrap between">
+          <div class="add-mac-label">
+            <strong>补充自定义 MAC（走 WAN2）</strong>
+            <span class="muted">用于暂未出现在设备列表中的 Docker 容器或离线设备；若已在 WAN1 白名单中会自动提示互斥。</span>
+          </div>
+          <div class="row wrap add-mac-form">
+            <input id="custom-mac-input" class="input mac-input" type="text" placeholder="如 02:aa:bb:cc:dd:ee">
+            <button id="add-mac-btn" class="btn" type="button">添加到 WAN2</button>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- 策略开关与高级设置 -->
+    <section class="card">
+      <div class="card-head">
+        <div>
+          <h2>分流策略与 Bug 防护</h2>
+          <p class="muted">修改开关或高级参数后点击顶部「保存并立即生效」。</p>
+        </div>
+      </div>
+
+      <div class="setting-list">
+        <label class="setting-item" for="opt-follow-stock">
+          <div>
+            <strong>自动跟随原厂双 WAN 策略（设备绑定 / 端口绑定）</strong>
+            <p class="muted">设备绑定模式下自动为原厂已绑定的 WAN2 设备开启第二出口 IPv6；端口绑定模式下自动补齐 WAN2 出站 NAT66 伪装。</p>
+          </div>
+          <input id="opt-follow-stock" class="switch" type="checkbox">
+        </label>
+
+        <label class="setting-item" for="opt-clean-bug">
+          <div>
+            <strong>兼容修复：自动清理原厂 V6LanBindWan 无条件误打标 Bug（星云 MAX 实测）</strong>
+            <p class="muted">星云 MAX（SR1010 V1.0.0.2B7.8000）保存「设备绑定」时会误写无条件 <code>-A V6LanBindWan -j MARK --set-xmark 0x3/0xff</code> 导致全屋主出口 IPv6 断网。开启后每 15 秒精准清理该裸规则；无此 Bug 固件自动跳过。</p>
+          </div>
+          <input id="opt-clean-bug" class="switch" type="checkbox">
+        </label>
+      </div>
+
+      <details id="advanced-details" class="advanced-box">
+        <summary>高级设置与底层规则诊断</summary>
+        <div class="advanced-body stack">
+          <div class="form-grid">
+            <div class="field">
+              <label for="opt-wan2-iface">手动指定 WAN2 网卡（留空自动探测，推荐）</label>
+              <input id="opt-wan2-iface" class="input" type="text" placeholder="留空自动从 ip -6 rule 探测（如 nbif1 / ppp1）">
+              <small class="muted">仅在自动探测结果与实际第二出口不符时填写。</small>
+            </div>
+            <div class="field">
+              <label for="opt-strict-ula">单设备 ULA 防回落保护（选填）</label>
+              <input id="opt-strict-ula" class="input" type="text" placeholder="如 fde6:xxxx:xxxx::249（不带 /128）">
+              <small class="muted">在 FORWARD 链阻断该 ULA 经非 WAN2 接口漏出，防止特定容器回落主宽带。</small>
+            </div>
+          </div>
+
+          <div class="diag-wrap">
+            <div class="row wrap between">
+              <strong>底层 ip6tables 与路由诊断</strong>
+              <button id="diag-btn" class="btn" type="button">读取底层规则</button>
+            </div>
+            <pre id="diag-output" class="diag-pre hidden"></pre>
+          </div>
+        </div>
+      </details>
+    </section>
+  </main>
+</body>
+</html>
