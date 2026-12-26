@@ -314,7 +314,96 @@
     if (text !== undefined) n.textContent = text;
     return n;
   }
+  function applied(d, i) {
+    const s = state.sync,
+      m = s.manager,
+      h = m.Hardware,
+      r = m.Rules || {};
+    if (!s.ok) return '';
+    const port = /^eth([1-4])$/.exec(d.interface || '')?.[1];
+    let out = m.Routes?.[i]?.[d.mac] || r.PortRoutes?.[i]?.[port] || r.Defaults?.[i];
+    if (!out && state.config.manager.mode === 'stock') {
+      if (i === 1 && (s.effective_wan2_macs || []).includes(d.mac)) out = 'wan2';
+      else if (i === 0 && d.stock_bound_wan2) out = 'wan2';
+      else if (h.Mode === '端口绑定' && port && r.BoundPorts?.includes(Number(port))) out = 'wan2';
+    }
+    return out === 'wan2' && m.PauseUntil ? 'paused' : out || '';
+  }
+  const routeName = { wan1: 'WAN1', wan2: 'WAN2', block: '阻断', paused: 'WAN2 暂停' };
+  function renderRules() {
+    const s = state.sync,
+      m = s.manager,
+      h = m.Hardware,
+      r = m.Rules || {},
+      c = state.config.manager;
+    const ports = (nums) => nums?.map((n) => 'LAN' + n).join('、') || '端口待确认';
+    const ips = r.BoundIPs?.length ? r.BoundIPs : Object.values(s.stock_wan2_ip_by_mac || {});
+    const devices = state.devices || [];
+    const stock =
+      h.Mode === '设备绑定'
+        ? '设备绑定' + (ips.length ? ' · ' + ips.length + ' 个 IP' : '')
+        : h.Mode === '端口绑定'
+          ? '端口绑定 · ' + ports(r.BoundPorts)
+          : h.Mode === '负载均衡'
+            ? '负载均衡' + (r.Ratio ? ' · WAN1 / WAN2 ' + r.Ratio : '')
+            : h.Mode || '模式未知';
+    const via = {
+      stock: '原厂' + stock,
+      device: '插件指定设备',
+      port: '插件端口分流 · ' + ports(c.ports),
+      balance: '插件按设备加权 · WAN2 ' + c.ratio + '%',
+    };
+    const disabled = h.Known && !h.Enabled;
+    const status = disabled
+      ? '总开关已关闭'
+      : !s.ok
+        ? '同步异常，规则待确认'
+        : m.PauseUntil
+          ? '公网转发已暂停'
+          : m.Pending
+            ? '试用中'
+            : '';
+    const title = c.mode === 'stock' && !h.Known ? '原厂模式未知' : via[c.mode];
+    el('rule-title').textContent = [status, disabled ? '' : title].filter(Boolean).join(' · ');
+    const body = el('rule-body');
+    body.replaceChildren();
+    function line(name, text) {
+      const row = node('div', 'rule-item');
+      row.append(node('small', '', name), node('span', '', text));
+      body.append(row);
+    }
+    if (h.Known && h.Enabled && h.Port)
+      line('上联口', 'LAN' + h.Port + (s.wan?.wan2_iface ? ' · ' + s.wan.wan2_iface : ''));
+    if (c.mode !== 'stock' && h.Known && !disabled) line('原厂设置', stock);
+    if (h.Mode === '设备绑定' && ips.length) line('原厂绑定 IP', ips.join('、'));
+    if (!disabled && s.ok) {
+      for (const i of [0, 1]) {
+        const matches = devices.filter((d) => ['wan2', 'paused'].includes(applied(d, i)));
+        const parts = [];
+        if (r.Defaults?.[i]) parts.push('默认 ' + routeName[r.Defaults[i]]);
+        for (const [port, rule] of Object.entries(r.PortRoutes?.[i] || {}))
+          parts.push('LAN' + port + ' → ' + routeName[rule]);
+        if (matches.length)
+          parts.push(
+            'WAN2 设备 ' +
+              matches.map((d) => (d.ip && d.ip !== '0.0.0.0' ? d.ip : d.name || d.mac)).join('、'),
+          );
+        line(
+          i ? 'IPv6' : 'IPv4',
+          parts.join(' · ') || (c.mode === 'stock' ? '按原厂规则转发' : '未识别到 WAN2 设备'),
+        );
+      }
+    }
+    line(
+      '规则来源',
+      m.Pending ? '当前试用配置' : '最近同步的配置，不含未提交修改。设备命中情况不代表公网实测。',
+    );
+  }
   function autoRoute(d, i) {
+    if (!isDirty() && state.sync.manager.Rules) {
+      const current = applied(d, i);
+      if (current) return current;
+    }
     const m = draft.manager;
     if (m.mode === 'stock') return d.stock_bound_wan2 && (!i || draft.follow_stock_bind) ? 'wan2' : '';
     if (m.mode === 'device') return 'wan1';
@@ -402,17 +491,15 @@
         const label = node('label'),
           sel = node('select', d.dest[i]);
         const auto = d.sel[i] === 'auto' ? d.dest[i] : '';
-        const autoText = auto ? '自动 · ' + (auto === 'block' ? '阻断' : auto.toUpperCase()) : '自动';
+        const autoText = auto ? '自动 · ' + (routeName[auto] || auto.toUpperCase()) : '自动';
         const labels = { auto: autoText, wan1: '固定 WAN1', wan2: '固定 WAN2', block: '阻断公网' };
         for (const k in labels) sel.add(new Option(labels[k], k));
         sel.value = d.sel[i];
         sel.dataset.focus = d.mac + '-' + i;
         sel.setAttribute('aria-label', tag + ' ' + family);
-        const route = state.sync.manager.Routes[i]?.[d.mac];
+        const route = applied(d, i);
         if (route && state.sync.ok)
-          details.append(
-            node('span', '', family + ' 当前规则 ' + (route === 'block' ? '阻断' : route.toUpperCase())),
-          );
+          details.append(node('span', '', family + ' 当前规则 ' + routeName[route]));
         sel.onchange = () => {
           if (i) setDraftPolicy(d.mac, sel.value);
           else {
@@ -507,6 +594,11 @@
         '　/　WAN2 ' +
         role(rt.Second, rt.SecondIface, rt.SecondUp);
     }
+    // Always report the router's mode, independently of the policy draft.
+    const modeTag = el('wan2-mode');
+    const modeKnown = h.Known && h.Enabled && ['设备绑定', '端口绑定', '负载均衡', '故障转移', '未绑定'].includes(h.Mode);
+    modeTag.textContent = modeKnown ? h.Mode : h.Known && !h.Enabled ? '已关闭' : '模式未知';
+    modeTag.classList.toggle('inactive', !modeKnown);
     el('stock').textContent = !h.Known
       ? '原厂状态未知'
       : h.Enabled
@@ -532,7 +624,8 @@
       }),
     );
     el('mode').value = m.mode;
-    el('mode-jump').textContent = '默认 · ' + el('mode').selectedOptions[0].text;
+    el('mode-jump').textContent =
+      (m.mode !== state.config.manager.mode ? '草稿 · ' : '默认 · ') + el('mode').selectedOptions[0].text;
     el('follow').hidden = m.mode !== 'stock';
     el('fallback').hidden = m.mode === 'stock';
     el('probe-note').hidden = !m.probe;
@@ -620,10 +713,10 @@
       el('secondary-label').textContent = end
         ? '转发暂停'
         : m.Hardware.Known && m.Hardware.Enabled
-          ? '副线路 · LAN' + m.Hardware.Port
+          ? '原厂模式' + (m.Hardware.Port ? ' · LAN' + m.Hardware.Port : '')
           : m.Hardware.Known
-            ? '已关闭'
-            : '副线路';
+            ? '副线路'
+            : '原厂模式';
       el('pause').textContent = end ? '立即恢复' : '暂停出站';
       el('flow').textContent = end
         ? 'WAN2 公网转发 · ' +
@@ -680,6 +773,7 @@
     }
     manager();
     renderMetrics();
+    renderRules();
     if (!preserveDraft || !els.deviceList.contains(document.activeElement) || state.sync.manager.Pending)
       renderDevices();
     updateDirtyBar();
@@ -695,6 +789,8 @@
       .catch(function (err) {
         els.statusBadge.className = 'badge red';
         els.statusBadge.textContent = '连接失败';
+        el('wan2-mode').textContent = '读取失败';
+        el('wan2-mode').classList.add('inactive');
         els.errorBanner.textContent = '读取插件状态失败：' + (err.message || err);
         els.errorBanner.classList.remove('hidden');
         if (showToast) toast('刷新失败：' + (err.message || err), 'err');

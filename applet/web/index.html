@@ -5,9 +5,9 @@
     <meta name="viewport" content="width=device-width,initial-scale=1" />
     <title>双WAN管理</title>
     <link rel="stylesheet" href="/api/v1/rpkg-sdk/theme.css" />
-    <link rel="stylesheet" href="app.css?v=3.0.1" />
+    <link rel="stylesheet" href="app.css?v=3.0.2" />
     <script src="/api/v1/rpkg-sdk/bridge.js" defer></script>
-    <script src="app.js?v=3.0.1" defer></script>
+    <script src="app.js?v=3.0.2" defer></script>
   </head>
   <body>
     <main>
@@ -38,7 +38,13 @@
         </div>
         <div class="line second">
           <svg viewBox="0 0 24 24"><path d="M3 6h18v9H3zM7 10v1m5-1v1m5-1v1M12 15v4m-6 0h12" /></svg>
-          <div><b>WAN2</b><small id="secondary-label">副线路</small></div>
+          <div class="wan2-identity">
+            <div class="wan2-name">
+              <b>WAN2</b>
+              <span id="wan2-mode" role="status" title="路由器当前的原厂双 WAN 模式">读取中</span>
+            </div>
+            <small id="secondary-label">副线路</small>
+          </div>
           <div id="secondary-state" class="protocols"></div>
         </div>
       </div>
@@ -64,6 +70,10 @@
           <button id="mode-jump" class="quiet"></button>
         </nav>
         <section id="devices">
+          <details id="rules">
+            <summary><strong>WAN2 当前规则</strong><span id="rule-title">读取中</span></summary>
+            <div id="rule-body"></div>
+          </details>
           <div class="bar toolbar">
             <div id="filter-tabs" class="tools" role="group" aria-label="筛选设备">
               <button class="tab active" data-filter="all" aria-pressed="true">

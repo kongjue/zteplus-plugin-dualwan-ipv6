@@ -112,6 +112,7 @@ type Quality struct {
 	Samples, Lost       int
 }
 type Status struct {
+	Rules      RuleView
 	Runtime    StockRuntime
 	Changes    []string
 	IPv6Switch string
@@ -457,6 +458,11 @@ func (e *Engine) reconcile(ctx context.Context) SyncSnapshot {
 		b, _ := runCmd(ctx, "sendcmd", "1", "DB", "p", "loadbalance")
 		stockXML = a
 		s.Manager.Hardware = hardware(a, b)
+		var bridge string
+		if s.Manager.Hardware.Mode == "端口绑定" {
+			bridge, _ = runCmd(ctx, "sendcmd", "1", "DB", "p", "Brport")
+		}
+		s.Manager.Rules = stockRuleView(a, b, bridge)
 		if conflict {
 			s.OK = false
 			s.Error = errRuntimeConflict.Error()
@@ -560,11 +566,13 @@ func (e *Engine) reconcile(ctx context.Context) SyncSnapshot {
 			}
 		}
 		s.Manager.Routes[i] = p.Routes
+		if !e.mockMode && !ws[i].Detected {
+			p.Default = ""
+			p.Ports = nil
+		}
+		s.Manager.Rules.Defaults[i] = p.Default
+		s.Manager.Rules.PortRoutes[i] = p.Ports
 		if !e.mockMode {
-			if !ws[i].Detected {
-				p.Default = ""
-				p.Ports = nil
-			}
 			for _, guard := range []bool{true, false} {
 				if err := e.install(ctx, v6, guard, p.rules(ws[i], v6, guard)); err != nil {
 					s.Manager.Error = err.Error()

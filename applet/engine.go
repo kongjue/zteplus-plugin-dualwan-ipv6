@@ -136,6 +136,11 @@ func (e *Engine) Snapshot() SyncSnapshot {
 
 func cloneSnapshot(s SyncSnapshot) SyncSnapshot {
 	out := s
+	out.Manager.Rules.BoundIPs = slices.Clone(s.Manager.Rules.BoundIPs)
+	out.Manager.Rules.BoundPorts = slices.Clone(s.Manager.Rules.BoundPorts)
+	for i, m := range s.Manager.Rules.PortRoutes {
+		out.Manager.Rules.PortRoutes[i] = maps.Clone(m)
+	}
 	out.Manager.Changes = slices.Clone(s.Manager.Changes)
 	for i, m := range s.Manager.Routes {
 		out.Manager.Routes[i] = maps.Clone(m)
