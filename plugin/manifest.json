@@ -1,11 +1,11 @@
 {
   "format": 1,
   "id": "dualwan-ipv6",
-  "name": "星云 MAX 双 WAN IPv6 分流（NAT66）",
-  "version": "2.0.0",
-  "revision": 2,
+  "name": "双WAN管理",
+  "version": "3.0.0-dev.4",
+  "revision": 6,
   "min_host_version": "2.1.0",
-  "description": "专为中兴星云 MAX（SR1010）双 WAN 实测优化的第二出口（WAN2 / 5G CPE）IPv6 NAT66 出站分流：内置原生界面与三态互斥设备策略（跟随原厂 / 固定 WAN1 / 固定 WAN2）、实时分流计数、自动补齐 WAN2 出站伪装、自动清理原厂 V6LanBindWan 无条件误打标 Bug。其他中兴双 WAN 机型未实测；仅做出站分流，不含公网入站。",
+  "description": "SR1010 开发预览。双栈设备策略、端口分流、按设备加权、故障切换与 NAT66 出站。物理上联由原厂页面设置。",
   "author": "kongjue",
   "arch": "arm64",
   "kind": "service",
@@ -28,7 +28,7 @@
     "unix_socket": true,
     "path": "/",
     "mount": "menu",
-    "title": "双 WAN IPv6"
+    "title": "双WAN管理"
   },
   "healthcheck": {
     "http_path": "/api/health",

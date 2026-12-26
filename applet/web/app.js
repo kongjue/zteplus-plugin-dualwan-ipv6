@@ -43,7 +43,7 @@
     optStrictUla: document.getElementById('opt-strict-ula'),
     advancedDetails: document.getElementById('advanced-details'),
     diagBtn: document.getElementById('diag-btn'),
-    diagOutput: document.getElementById('diag-output')
+    diagOutput: document.getElementById('diag-output'),
   };
 
   function apiBase() {
@@ -59,9 +59,11 @@
     return fetch(url, fetchOpts).then(function (resp) {
       return resp.text().then(function (txt) {
         var data = null;
-        try { data = txt ? JSON.parse(txt) : null; } catch (_) {}
+        try {
+          data = txt ? JSON.parse(txt) : null;
+        } catch (_) {}
         if (!resp.ok) {
-          var msg = (data && data.error) || txt || ('HTTP ' + resp.status);
+          var msg = (data && data.error) || txt || 'HTTP ' + resp.status;
           throw new Error(msg);
         }
         return data;
@@ -83,13 +85,18 @@
 
   function cloneConfig(c) {
     return {
+      manager: Object.assign({ mode: 'stock', ratio: 50, failover: false, probe: false }, c.manager, {
+        ports: (c.manager.ports || []).slice(),
+        deny6: (c.manager.deny6 || []).slice(),
+        v4: Object.assign({}, c.manager.v4),
+      }),
       follow_stock_bind: !!c.follow_stock_bind,
       clean_v6_bug: !!c.clean_v6_bug,
       wan2_iface_override: c.wan2_iface_override || '',
       wan2_devices: (c.wan2_devices || []).slice().sort(),
       wan1_devices: (c.wan1_devices || []).slice().sort(),
       extra_wan2_macs: (c.extra_wan2_macs || []).slice().sort(),
-      strict_ula: c.strict_ula || ''
+      strict_ula: c.strict_ula || '',
     };
   }
 
@@ -99,7 +106,8 @@
   }
 
   function updateDirtyBar() {
-    if (isDirty()) {
+    if (state) tick();
+    if (isDirty() && !state.sync.manager.Pending) {
       els.dirtyBar.classList.remove('hidden');
     } else {
       els.dirtyBar.classList.add('hidden');
@@ -127,7 +135,10 @@
   }
 
   function normalizeMac(raw) {
-    var m = String(raw || '').trim().toLowerCase().replace(/-/g, ':');
+    var m = String(raw || '')
+      .trim()
+      .toLowerCase()
+      .replace(/-/g, ':');
     if (!/^[0-9a-f]{2}(:[0-9a-f]{2}){5}$/.test(m)) return '';
     if (m === '00:00:00:00:00:00' || m === 'ff:ff:ff:ff:ff:ff') return '';
     return m;
@@ -135,6 +146,7 @@
 
   function getDraftPolicy(mac) {
     if (!draft) return 'auto';
+    if (draft.manager.deny6.includes(mac)) return 'block';
     if (draft.wan1_devices.indexOf(mac) >= 0) return 'wan1';
     if (draft.wan2_devices.indexOf(mac) >= 0 || draft.extra_wan2_macs.indexOf(mac) >= 0) return 'wan2';
     return 'auto';
@@ -143,14 +155,24 @@
   // Strictly mutually exclusive policy assignment for a MAC.
   function setDraftPolicy(mac, mode) {
     if (!draft) return;
-    draft.wan1_devices = draft.wan1_devices.filter(function (x) { return x !== mac; });
-    draft.wan2_devices = draft.wan2_devices.filter(function (x) { return x !== mac; });
-    draft.extra_wan2_macs = draft.extra_wan2_macs.filter(function (x) { return x !== mac; });
+    draft.manager.deny6 = draft.manager.deny6.filter((x) => x !== mac);
+    if (mode === 'block') draft.manager.deny6.push(mac);
+    draft.wan1_devices = draft.wan1_devices.filter(function (x) {
+      return x !== mac;
+    });
+    draft.wan2_devices = draft.wan2_devices.filter(function (x) {
+      return x !== mac;
+    });
+    draft.extra_wan2_macs = draft.extra_wan2_macs.filter(function (x) {
+      return x !== mac;
+    });
     if (mode === 'wan1') {
       draft.wan1_devices.push(mac);
       draft.wan1_devices.sort();
     } else if (mode === 'wan2') {
-      var isKnown = (state && state.devices || []).some(function (d) { return d.mac === mac && !d.is_custom_mac; });
+      var isKnown = ((state && state.devices) || []).some(function (d) {
+        return d.mac === mac && !d.is_custom_mac;
+      });
       if (isKnown) {
         draft.wan2_devices.push(mac);
         draft.wan2_devices.sort();
@@ -168,10 +190,23 @@
       return Object.assign({}, d);
     });
     var existing = {};
-    list.forEach(function (d) { existing[d.mac] = d; });
+    list.forEach(function (d) {
+      existing[d.mac] = d;
+    });
 
     // Include newly added draft custom MACs immediately before saving.
-    (draft ? draft.extra_wan2_macs : []).forEach(function (mac) {
+    (draft
+      ? [
+          ...new Set([
+            ...draft.extra_wan2_macs,
+            ...draft.wan1_devices,
+            ...draft.wan2_devices,
+            ...draft.manager.deny6,
+            ...Object.keys(draft.manager.v4),
+          ]),
+        ]
+      : []
+    ).forEach(function (mac) {
       if (!existing[mac]) {
         var added = {
           mac: mac,
@@ -184,7 +219,7 @@
           stock_bound_wan2: false,
           overridden_by_wan1: false,
           effective_egress: 'wan2',
-          mangle_counter: { packets: 0, bytes: 0 }
+          mangle_counter: { packets: 0, bytes: 0 },
         };
         list.unshift(added);
         existing[mac] = added;
@@ -194,11 +229,16 @@
     list.forEach(function (d) {
       var p = getDraftPolicy(d.mac);
       d._draftPolicy = p;
-      var followStock = draft ? draft.follow_stock_bind : true;
-      d._effective = (p === 'wan1')
-        ? 'wan1'
-        : (p === 'wan2' || (followStock && d.stock_bound_wan2) ? 'wan2' : 'wan1');
-      d._overridden = (p === 'wan1' && d.stock_bound_wan2);
+      var followStock = draft ? draft.manager.mode === 'stock' && draft.follow_stock_bind : true;
+      d._effective =
+        p === 'block'
+          ? 'block'
+          : p === 'wan1'
+            ? 'wan1'
+            : p === 'wan2' || (followStock && d.stock_bound_wan2)
+              ? 'wan2'
+              : 'wan1';
+      d._overridden = p === 'wan1' && d.stock_bound_wan2;
     });
     return list;
   }
@@ -225,10 +265,10 @@
       els.errorBanner.classList.remove('hidden');
     }
 
-    els.mWan1.textContent = wan.wan1_iface ? (wan.wan1_iface + ' · ' + wan.wan1_mark) : '未探测';
+    els.mWan1.textContent = wan.wan1_iface ? wan.wan1_iface + ' · ' + wan.wan1_mark : '未探测';
     els.mWan1Sub.textContent = wan.wan1_table || '主宽带默认出口';
 
-    els.mWan2.textContent = wan.wan2_iface ? (wan.wan2_iface + ' · ' + wan.wan2_mark) : '未探测';
+    els.mWan2.textContent = wan.wan2_iface ? wan.wan2_iface + ' · ' + wan.wan2_mark : '未探测';
     els.mWan2Sub.textContent = wan.wan2_ipv6_addr ? wan.wan2_ipv6_addr : '无公网 IPv6 地址';
 
     var w2Cnt = (s.effective_wan2_macs || []).length;
@@ -242,14 +282,24 @@
       els.mBugSub.textContent = '建议开启自动清理 Bug 开关';
     } else {
       els.mBugState.textContent = '已防护（干净）';
-      els.mBugSub.textContent = s.total_bug_cleaned > 0
-        ? ('累计自动清理 ' + s.total_bug_cleaned + ' 条裸规则')
-        : 'V6LanBindWan 无误打标规则';
+      els.mBugSub.textContent =
+        s.total_bug_cleaned > 0
+          ? '累计自动清理 ' + s.total_bug_cleaned + ' 条裸规则'
+          : 'V6LanBindWan 无误打标规则';
     }
 
     var nd = s.nat_dw6 || { packets: 0, bytes: 0 };
     var ns = s.nat_stock || { packets: 0, bytes: 0 };
-    els.natSummary.textContent = 'NAT66 伪装：插件兜底 ' + nd.packets + ' 包（' + formatBytes(nd.bytes) + '） · 原厂 ULA 伪装 ' + ns.packets + ' 包（' + formatBytes(ns.bytes) + '）';
+    els.natSummary.textContent =
+      'NAT66 伪装：插件兜底 ' +
+      nd.packets +
+      ' 包（' +
+      formatBytes(nd.bytes) +
+      '） · 原厂 ULA 伪装 ' +
+      ns.packets +
+      ' 包（' +
+      formatBytes(ns.bytes) +
+      '）';
     els.lastSync.textContent = '上次同步：' + formatTime(s.last_sync_at);
   }
 
@@ -271,7 +321,9 @@
   function renderDevices() {
     var list = buildRenderedDevices();
     var cAll = list.length;
-    var cWan2 = 0, cWan1 = 0, cOnline = 0;
+    var cWan2 = 0,
+      cWan1 = 0,
+      cOnline = 0;
     list.forEach(function (d) {
       if (d._effective === 'wan2') cWan2++;
       if (d._draftPolicy === 'wan1') cWan1++;
@@ -306,7 +358,8 @@
 
     filtered.forEach(function (d) {
       var row = document.createElement('div');
-      row.className = 'device-row' +
+      row.className =
+        'device-row' +
         (d._effective === 'wan2' ? ' egress-wan2' : '') +
         (d._draftPolicy === 'wan1' ? ' policy-wan1' : '');
 
@@ -331,7 +384,7 @@
       if (d._overridden) {
         title.appendChild(makeBadge('已由 WAN1 白名单覆盖', 'amber'));
       } else if (d._effective === 'wan2') {
-        title.appendChild(makeBadge('走 WAN2 IPv6', 'teal'));
+        title.appendChild(makeBadge('IPv6 指定 WAN2', 'teal'));
       }
       if (d.is_custom_mac) {
         title.appendChild(makeBadge('自定义 MAC', 'violet'));
@@ -358,28 +411,39 @@
       var actions = document.createElement('div');
       actions.className = 'dev-actions';
 
-      var seg = document.createElement('div');
-      seg.className = 'seg';
-      seg.setAttribute('role', 'group');
-      seg.setAttribute('aria-label', (d.name || d.mac) + ' 出口模式');
-
-      [
-        { mode: 'auto', label: '跟随原厂' },
-        { mode: 'wan1', label: '固定 WAN1' },
-        { mode: 'wan2', label: '固定 WAN2' }
-      ].forEach(function (opt) {
-        var btn = document.createElement('button');
-        btn.type = 'button';
-        btn.className = 'seg-btn' + (d._draftPolicy === opt.mode ? ' active' : '');
-        btn.dataset.mode = opt.mode;
-        btn.textContent = opt.label;
-        btn.addEventListener('click', function () {
-          setDraftPolicy(d.mac, opt.mode);
-        });
-        seg.appendChild(btn);
+      ['IPv4', 'IPv6'].forEach((family, i) => {
+        const label = document.createElement('label'),
+          select = document.createElement('select');
+        label.textContent = family + ' ';
+        select.className = 'input';
+        select.setAttribute('aria-label', (d.name || d.mac) + ' ' + family);
+        for (const [value, name] of Object.entries({
+          auto: '自动',
+          wan1: '固定 WAN1',
+          wan2: '固定 WAN2',
+          block: '阻断公网',
+        }))
+          select.add(new Option(name, value));
+        select.value = i ? d._draftPolicy : draft.manager.v4[d.mac] || 'auto';
+        select.onchange = () => {
+          if (i) setDraftPolicy(d.mac, select.value);
+          else {
+            if (select.value === 'auto') delete draft.manager.v4[d.mac];
+            else draft.manager.v4[d.mac] = select.value;
+            updateDirtyBar();
+          }
+        };
+        label.append(select);
+        actions.append(label);
+        const route = state.sync.manager.Routes[i]?.[d.mac];
+        if (route && state.sync.ok)
+          meta.appendChild(
+            makeBadge(
+              family + ' 规则 ' + (route === 'block' ? '阻断' : route.toUpperCase()),
+              route === 'block' ? 'amber' : 'blue',
+            ),
+          );
       });
-
-      actions.appendChild(seg);
       row.appendChild(main);
       row.appendChild(actions);
       els.deviceList.appendChild(row);
@@ -388,12 +452,195 @@
     syncHeight();
   }
 
+  const el = (id) => document.getElementById(id);
+  let target = false;
+  for (let i = 1; i <= 4; i++) {
+    el('uplink').add(new Option('LAN' + i, i));
+    const l = document.createElement('label'),
+      box = document.createElement('input');
+    box.type = 'checkbox';
+    box.value = i;
+    box.onchange = () => {
+      draft.manager.ports = Array.from(el('ports').querySelectorAll(':checked'), (n) => Number(n.value));
+      updateDirtyBar();
+    };
+    l.append(box, ' LAN' + i);
+    el('ports').append(l);
+  }
+  function manager() {
+    const m = draft.manager,
+      status = state.sync.manager,
+      h = status.Hardware;
+    const recovery = {
+      off: 'WAN2 总开关已关闭。重开后请单独核对 IPv6。',
+      waiting: 'WAN2 已开启，两个协议均未就绪。请检查接线和地址获取状态。',
+      v6disabled:
+        '已读到 WAN2 的 IPv6 开关关闭。如需恢复双栈，请在原厂网络 → IPv6 配置 → WAN2（次要）中启用 IPv6（WAN）。',
+      v4only:
+        status.IPv6Switch === 'on'
+          ? 'WAN2 的 IPv6 开关已开启，尚未就绪，请检查地址、默认路由、NAT66 和探测结果。'
+          : '仅 IPv4 就绪。原厂重开 WAN2 可能关闭 IPv6，请检查网络 → IPv6 配置 → WAN2（次要）→ IPv6（WAN），再核对地址和默认路由。',
+      v6only: '仅 IPv6 就绪，请检查 WAN2 的 IPv4 地址和默认路由。',
+      dual: 'WAN2 双栈检查通过，设备实际出口需单独验证。',
+      unknown: '无法读取原厂状态。',
+    }[status.Recovery];
+    const changed=status.Changes?.length?'与关闭前不同，请复核'+status.Changes.join('、')+'。':'';
+    el('recovery').textContent = changed+recovery;
+    el('recovery').hidden = !changed && ['dual', 'unknown'].includes(status.Recovery);
+    const rt = status.Runtime;
+    el('stock-links').hidden = !rt?.Main;
+    if (rt?.Main) {
+      const role = (id, iface, up) => [id, iface, up ? '已连接' : '未连接'].filter(Boolean).join(' · ');
+      el('stock-links').textContent = '原厂链路　WAN1 ' + role(rt.Main, rt.MainIface, rt.MainUp)
+        + '　/　WAN2 ' + role(rt.Second, rt.SecondIface, rt.SecondUp);
+    }
+    el('stock').textContent = !h.Known
+      ? '原厂状态未知'
+      : h.Enabled
+        ? 'WAN2 · LAN' + h.Port + ' · ' + h.Mode
+        : 'WAN2 已关闭';
+    el('quality').replaceChildren(
+      ...status.Links.map((q, i) => {
+        const tile = document.createElement('div'),
+          title = document.createElement('small'),
+          line = document.createElement('b');
+        title.textContent = 'WAN' + ((i % 2) + 1) + ' / IPv' + (i < 2 ? 4 : 6);
+        line.textContent = q.Ready
+          ? q.RTT
+            ? q.RTT + ' ms'
+            : q.Failures
+              ? '探测失败 ' + q.Failures + ' 次'
+              : '路由就绪'
+          : '不可用';
+        line.className = q.Ready ? '' : 'down';
+        tile.append(title, line);
+        if (q.Samples) tile.append('丢包 ' + q.Lost + '/' + q.Samples);
+        return tile;
+      }),
+    );
+    el('mode').value = m.mode;
+    el('ports').hidden = m.mode !== 'port';
+    for (const box of el('ports').querySelectorAll('input')) {
+      box.disabled = Number(box.value) === h.Port && !m.ports.includes(h.Port);
+      box.checked = m.ports.includes(Number(box.value));
+    }
+    el('weight').hidden = m.mode !== 'balance';
+    el('ratio').value = m.ratio;
+    el('share').textContent = m.ratio + '%';
+    el('hint').textContent = {
+      stock: '保留原厂默认路线，可为单台设备指定出口。',
+      device: '未指定设备默认走 WAN1。',
+      port: '选中入口下的所有设备共享 WAN2，其他入口走 WAN1。',
+      balance: '按 br0 的 IPv4 邻居表和 MAC 稳定分配双栈出口，未识别设备走 WAN1。权重不代表流量占比。',
+    }[m.mode];
+    el('probe').checked = m.probe;
+    el('failover').checked = m.failover;
+    el('failover').disabled = m.mode === 'stock';
+    els.optFollowStock.disabled = m.mode !== 'stock';
+    if (!target) {
+      el('enabled').value = h.Enabled ? '1' : '0';
+      el('uplink').value = h.Port || 1;
+    }
+    el('admin').href = 'http://' + location.hostname + '/#/net/net';
+    el('admin').hidden = state.sync.mock_mode;
+    if (state.sync.mock_mode) el('admin').removeAttribute('href');
+    const on = el('enabled').value === '1',
+      port = Number(el('uplink').value);
+    el('uplink').disabled = !on;
+    el('check').textContent = !h.Known
+      ? '无法读取，需在原厂核实'
+      : on && m.mode === 'port' && m.ports.includes(port)
+        ? '冲突：此口已选为设备入口'
+        : h.Enabled === on && (!on || port === h.Port)
+          ? changed+recovery
+          : '待在原厂页面' + (on ? '开启 WAN2 并选择 LAN' + port : '关闭 WAN2');
+    tick();
+  }
+  let pauseBusy = false;
+  el('pause').onclick = async () => {
+    if (pauseBusy || !state) return;
+    const pause = !state.sync.manager.PauseUntil;
+    if (pause && !window.confirm('暂停 LAN 经 WAN2 的公网转发 10 分钟？使用联通的设备可能掉线。可随时恢复。'))
+      return;
+    pauseBusy = true;
+    el('pause').disabled = true;
+    try {
+      const data = await apiRequest('api/pause', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ Pause: pause }),
+      });
+      applyState(data, true);
+      toast(pause ? '已下发暂停规则' : '已撤销暂停规则', 'ok');
+    } catch (err) {
+      toast(err.message, 'err');
+      await loadState(false, false);
+    } finally {
+      pauseBusy = false;
+      tick();
+    }
+  };
+  function tick(timer) {
+    if (state) {
+      const m = state.sync.manager,
+        end = m.PauseUntil;
+      el('pause').disabled =
+        pauseBusy || !!m.Pending || (!end && (!state.sync.ok || m.Recovery !== 'dual' || isDirty()));
+      el('pause').textContent = end ? '立即恢复' : '暂停出站';
+      el('flow').textContent = end
+        ? 'WAN2 公网转发 · ' +
+          (m.Error ? '规则异常，请检查' : Math.max(0, Math.ceil((end - Date.now()) / 1000)) + ' 秒后恢复')
+        : 'WAN2 公网转发';
+      if (!saving) els.saveBtn.disabled = !!end;
+    }
+    const until = state?.sync.manager.Pending;
+    el('trial').classList.toggle('hidden', !until);
+    if (until && !saving && Math.floor(Date.now() / 1000) === until + 1 && !document.hidden && timer)
+      loadState(false, false);
+    for (const panel of document.querySelectorAll('main > section:not(#trial):not(:first-child)'))
+      panel.inert = !!until;
+    if (until)
+      el('remaining').textContent =
+        '试用中 · ' + Math.max(0, until - Math.floor(Date.now() / 1000)) + ' 秒后恢复';
+  }
+  setInterval(() => tick(true), 1000);
+  for (const id of ['uplink', 'enabled'])
+    el(id).onchange = () => {
+      target = true;
+      manager();
+    };
+  for (const id of ['probe', 'failover', 'mode', 'ratio'])
+    el(id).oninput = () => {
+      draft.manager[id] =
+        id === 'ratio' ? Number(el(id).value) : id === 'mode' ? el(id).value : el(id).checked;
+      if (draft.manager.mode === 'stock') draft.manager.failover = false;
+      manager();
+      renderDevices();
+      updateDirtyBar();
+    };
+  for (const id of ['keep', 'undo'])
+    el(id).onclick = async () => {
+      try {
+        const data = await apiRequest('api/trial', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ Keep: id === 'keep', Pending: state.sync.manager.Pending }),
+        });
+        applyState(data, false);
+        toast(id === 'keep' ? '已保存' : '已恢复', 'ok');
+      } catch (e) {
+        toast(e.message, 'err');
+        loadState(false, false);
+      }
+    };
   function applyState(nextState, preserveDraft) {
+    const dirty = isDirty() && !state?.sync.manager.Pending;
     state = nextState;
-    if (!preserveDraft || !draft || !isDirty()) {
+    if (!preserveDraft || !draft || !dirty) {
       draft = cloneConfig(nextState.config);
       renderSettings();
     }
+    manager();
     renderMetrics();
     renderDevices();
     updateDirtyBar();
@@ -401,17 +648,19 @@
 
   function loadState(refresh, showToast) {
     var path = refresh ? 'api/state?refresh=1' : 'api/state';
-    return apiRequest(path).then(function (data) {
-      applyState(data, !refresh);
-      if (showToast) toast('状态已刷新', 'ok');
-    }).catch(function (err) {
-      els.statusBadge.className = 'badge red';
-      els.statusBadge.textContent = '连接失败';
-      els.errorBanner.textContent = '读取插件状态失败：' + (err.message || err);
-      els.errorBanner.classList.remove('hidden');
-      if (showToast) toast('刷新失败：' + (err.message || err), 'err');
-      syncHeight();
-    });
+    return apiRequest(path)
+      .then(function (data) {
+        applyState(data, true);
+        if (showToast) toast('状态已刷新', 'ok');
+      })
+      .catch(function (err) {
+        els.statusBadge.className = 'badge red';
+        els.statusBadge.textContent = '连接失败';
+        els.errorBanner.textContent = '读取插件状态失败：' + (err.message || err);
+        els.errorBanner.classList.remove('hidden');
+        if (showToast) toast('刷新失败：' + (err.message || err), 'err');
+        syncHeight();
+      });
   }
 
   function saveConfig() {
@@ -422,20 +671,24 @@
     apiRequest('api/config', {
       method: 'PUT',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(draft)
-    }).then(function (data) {
-      applyState(data, false);
-      toast('策略已保存并生效', 'ok');
-    }).catch(function (err) {
-      toast('保存失败：' + (err.message || err), 'err');
-      els.errorBanner.textContent = '保存失败：' + (err.message || err);
-      els.errorBanner.classList.remove('hidden');
-      syncHeight();
-    }).finally(function () {
-      saving = false;
-      els.saveBtn.disabled = false;
-      els.saveBtn.textContent = '保存并立即生效';
-    });
+      body: JSON.stringify(draft),
+    })
+      .then(function (data) {
+        applyState(data, false);
+        el('trial').scrollIntoView?.({ block: 'nearest' });
+        toast('请检查联网并确认保留', 'ok');
+      })
+      .catch(function (err) {
+        toast('保存失败：' + (err.message || err), 'err');
+        els.errorBanner.textContent = '保存失败：' + (err.message || err);
+        els.errorBanner.classList.remove('hidden');
+        syncHeight();
+      })
+      .finally(function () {
+        saving = false;
+        els.saveBtn.disabled = false;
+        els.saveBtn.textContent = '试用策略';
+      });
   }
 
   // Event bindings
@@ -445,14 +698,17 @@
 
   els.syncBtn.addEventListener('click', function () {
     els.syncBtn.disabled = true;
-    apiRequest('api/sync', { method: 'POST' }).then(function (data) {
-      applyState(data, true);
-      toast('已立即同步双 WAN IPv6 规则', 'ok');
-    }).catch(function (err) {
-      toast('同步失败：' + (err.message || err), 'err');
-    }).finally(function () {
-      els.syncBtn.disabled = false;
-    });
+    apiRequest('api/sync', { method: 'POST' })
+      .then(function (data) {
+        applyState(data, true);
+        toast('已同步双栈规则', 'ok');
+      })
+      .catch(function (err) {
+        toast('同步失败：' + (err.message || err), 'err');
+      })
+      .finally(function () {
+        els.syncBtn.disabled = false;
+      });
   });
 
   els.saveBtn.addEventListener('click', saveConfig);
@@ -460,6 +716,7 @@
   els.discardBtn.addEventListener('click', function () {
     if (!state) return;
     draft = cloneConfig(state.config);
+    manager();
     renderSettings();
     renderDevices();
     updateDirtyBar();
@@ -525,15 +782,18 @@
 
   els.diagBtn.addEventListener('click', function () {
     els.diagBtn.disabled = true;
-    apiRequest('api/diagnostics').then(function (data) {
-      els.diagOutput.textContent = (data && data.text) || '(空)';
-      els.diagOutput.classList.remove('hidden');
-      syncHeight();
-    }).catch(function (err) {
-      toast('读取诊断信息失败：' + (err.message || err), 'err');
-    }).finally(function () {
-      els.diagBtn.disabled = false;
-    });
+    apiRequest('api/diagnostics')
+      .then(function (data) {
+        els.diagOutput.textContent = (data && data.text) || '(空)';
+        els.diagOutput.classList.remove('hidden');
+        syncHeight();
+      })
+      .catch(function (err) {
+        toast('读取诊断信息失败：' + (err.message || err), 'err');
+      })
+      .finally(function () {
+        els.diagBtn.disabled = false;
+      });
   });
 
   loadState(false, false);

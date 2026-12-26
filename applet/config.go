@@ -19,6 +19,7 @@ var (
 
 // Config holds the persistent user settings for dualwan-ipv6.
 type Config struct {
+	Manager           Policy   `json:"manager"`
 	FollowStockBind   bool     `json:"follow_stock_bind"`
 	CleanV6Bug        bool     `json:"clean_v6_bug"`
 	Wan2IfaceOverride string   `json:"wan2_iface_override"`
@@ -30,11 +31,11 @@ type Config struct {
 
 func DefaultConfig() Config {
 	return Config{
-		FollowStockBind: true,
-		CleanV6Bug:      true,
-		Wan2Devices:     []string{},
-		Wan1Devices:     []string{},
-		ExtraWan2Macs:   []string{},
+		Manager: Policy{Mode: "stock", Ratio: 50}, FollowStockBind: true,
+		CleanV6Bug:    true,
+		Wan2Devices:   []string{},
+		Wan1Devices:   []string{},
+		ExtraWan2Macs: []string{},
 	}
 }
 
@@ -138,7 +139,7 @@ func (c *Config) ValidateAndNormalize() error {
 	if len(conflicts) > 0 {
 		return fmt.Errorf("配置互斥冲突：设备 %s 同时出现在 WAN1 与 WAN2 列表中，请仅保留一侧", strings.Join(conflicts, ", "))
 	}
-	return nil
+	return c.Manager.normalize(c)
 }
 
 func LoadConfig(dataDir, legacyConfigDir string) (Config, error) {
@@ -152,6 +153,9 @@ func LoadConfig(dataDir, legacyConfigDir string) (Config, error) {
 		if err := cfg.ValidateAndNormalize(); err != nil {
 			// Heal legacy conflict by prioritizing WAN1 if corrupted on disk.
 			cfg = healConflicts(cfg)
+			if err := cfg.ValidateAndNormalize(); err != nil {
+				return DefaultConfig(), err
+			}
 		}
 		return cfg, nil
 	}
@@ -165,6 +169,9 @@ func LoadConfig(dataDir, legacyConfigDir string) (Config, error) {
 		if legacyRaw, lerr := os.ReadFile(filepath.Join(legacyConfigDir, "config.txt")); lerr == nil {
 			cfg = parseLegacyConfigTxt(string(legacyRaw))
 			cfg = healConflicts(cfg)
+			if err := cfg.ValidateAndNormalize(); err != nil {
+				return DefaultConfig(), err
+			}
 			_ = SaveConfig(dataDir, cfg)
 			return cfg, nil
 		}

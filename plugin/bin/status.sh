@@ -26,3 +26,14 @@ if ip6tables -S "$CHAIN_F" >/dev/null 2>&1; then
   echo "=== $CHAIN_F ULA 防回落保护 (filter) ==="
   ip6tables -nvL "$CHAIN_F" 2>/dev/null || true
 fi
+for family in 4 6; do
+  tool=iptables
+  if [ "$family" = 6 ]; then tool=ip6tables; fi
+  for tag in M F; do
+    table=mangle
+    if [ "$tag" = F ]; then table=filter; fi
+    for slot in A B; do
+      "$tool" -t "$table" -nvL "ZTEPLUS_PLUG_DW${family}${tag}${slot}" 2>/dev/null || true
+    done
+  done
+done

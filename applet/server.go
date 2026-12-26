@@ -14,17 +14,17 @@ import (
 var webFS embed.FS
 
 type DeviceView struct {
-	MAC               string  `json:"mac"`
-	IP                string  `json:"ip"`
-	Name              string  `json:"name"`
-	Online            bool    `json:"online"`
-	Interface         string  `json:"interface"`
-	Policy            string  `json:"policy"` // "auto" | "wan1" | "wan2"
-	IsCustomMAC       bool    `json:"is_custom_mac"`
-	StockBoundWan2    bool    `json:"stock_bound_wan2"`
-	OverriddenByWan1  bool    `json:"overridden_by_wan1"`
-	EffectiveEgress   string  `json:"effective_egress"` // "wan1" | "wan2"
-	MangleCounter     Counter `json:"mangle_counter"`
+	MAC              string  `json:"mac"`
+	IP               string  `json:"ip"`
+	Name             string  `json:"name"`
+	Online           bool    `json:"online"`
+	Interface        string  `json:"interface"`
+	Policy           string  `json:"policy"` // "auto" | "wan1" | "wan2"
+	IsCustomMAC      bool    `json:"is_custom_mac"`
+	StockBoundWan2   bool    `json:"stock_bound_wan2"`
+	OverriddenByWan1 bool    `json:"overridden_by_wan1"`
+	EffectiveEgress  string  `json:"effective_egress"` // "wan1" | "wan2"
+	MangleCounter    Counter `json:"mangle_counter"`
 }
 
 type StateResponse struct {
@@ -51,6 +51,49 @@ func NewServer(engine *Engine, host *HostBridge) *Server {
 	s.mux.HandleFunc("/api/health", s.handleHealth)
 	s.mux.HandleFunc("/api/state", s.handleState)
 	s.mux.HandleFunc("/api/config", s.handleConfig)
+	s.mux.HandleFunc("/api/pause", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != "POST" {
+			w.WriteHeader(405)
+			return
+		}
+		var req struct{ Pause *bool }
+		if !strings.HasPrefix(r.Header.Get("Content-Type"), "application/json") || json.NewDecoder(http.MaxBytesReader(w, r.Body, 256)).Decode(&req) != nil || req.Pause == nil {
+			w.WriteHeader(400)
+			return
+		}
+		if err := engine.pause(r.Context(), *req.Pause); err != nil {
+			writeJSON(w, 409, map[string]string{"error": err.Error()})
+			return
+		}
+		writeJSON(w, 200, s.buildState(r.Context(), false))
+	})
+	s.mux.HandleFunc("/api/trial", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != "POST" {
+			w.WriteHeader(405)
+			return
+		}
+		var req struct {
+			Keep    bool
+			Pending int64
+		}
+		if json.NewDecoder(http.MaxBytesReader(w, r.Body, 1024)).Decode(&req) != nil {
+			w.WriteHeader(400)
+			return
+		}
+		engine.mu.Lock()
+		if req.Pending == 0 || req.Pending != engine.snap.Manager.Pending {
+			engine.mu.Unlock()
+			w.WriteHeader(409)
+			return
+		}
+		err := engine.finishLocked(req.Keep)
+		engine.mu.Unlock()
+		if err != nil {
+			writeJSON(w, 400, map[string]string{"error": err.Error()})
+			return
+		}
+		writeJSON(w, 200, s.buildState(r.Context(), false))
+	})
 	s.mux.HandleFunc("/api/sync", s.handleSync)
 	s.mux.HandleFunc("/api/diagnostics", s.handleDiagnostics)
 	s.mux.Handle("/", fileServer)
@@ -166,6 +209,12 @@ func mergeDeviceViews(hostDevs []HostDevice, cfg Config, snap SyncSnapshot) []De
 		return v
 	}
 
+	for m := range cfg.Manager.V4 {
+		ensureEntry(m, false)
+	}
+	for _, m := range cfg.Manager.Deny6 {
+		ensureEntry(m, false)
+	}
 	for m := range w1Set {
 		ensureEntry(m, false)
 	}
@@ -182,6 +231,8 @@ func mergeDeviceViews(hostDevs []HostDevice, cfg Config, snap SyncSnapshot) []De
 	out := make([]DeviceView, 0, len(byMac))
 	for mac, v := range byMac {
 		switch {
+		case slices.Contains(cfg.Manager.Deny6, mac):
+			v.Policy = "block"
 		case w1Set[mac]:
 			v.Policy = "wan1"
 		case w2Set[mac] || extraSet[mac]:
@@ -195,6 +246,21 @@ func mergeDeviceViews(hostDevs []HostDevice, cfg Config, snap SyncSnapshot) []De
 			v.EffectiveEgress = "wan2"
 		} else {
 			v.EffectiveEgress = "wan1"
+		}
+		if cfg.Manager.Mode == "port" {
+			v.EffectiveEgress = "port"
+		}
+		if cfg.Manager.Mode == "balance" || cfg.Manager.Mode == "device" {
+			v.EffectiveEgress = "wan1"
+			if !snap.Manager.Links[2].Ready {
+				v.EffectiveEgress = "block"
+				if cfg.Manager.Failover && snap.Manager.Links[3].Ready {
+					v.EffectiveEgress = "wan2"
+				}
+			}
+		}
+		if x := snap.Manager.Routes[1][mac]; x != "" {
+			v.EffectiveEgress = x
 		}
 		v.MangleCounter = snap.MacCounters[mac]
 		out = append(out, *v)

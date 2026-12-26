@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -41,6 +42,7 @@ type Counter struct {
 }
 
 type SyncSnapshot struct {
+	Manager            Status             `json:"manager"`
 	OK                 bool               `json:"ok"`
 	MockMode           bool               `json:"mock_mode"`
 	Error              string             `json:"error,omitempty"`
@@ -64,6 +66,12 @@ type SyncSnapshot struct {
 }
 
 type Engine struct {
+	monitor      switchMonitor
+	pauseUntil   time.Time
+	previous     *Config
+	deadline     time.Time
+	fps          map[string]string
+	lastWAN      [2]WANInfo
 	mu           sync.Mutex
 	dataDir      string
 	runtimeDir   string
@@ -111,6 +119,9 @@ func (e *Engine) Config() Config {
 
 func cloneConfig(c Config) Config {
 	out := c
+	out.Manager.V4 = maps.Clone(c.Manager.V4)
+	out.Manager.Ports = slices.Clone(c.Manager.Ports)
+	out.Manager.Deny6 = slices.Clone(c.Manager.Deny6)
 	out.Wan1Devices = slices.Clone(c.Wan1Devices)
 	out.Wan2Devices = slices.Clone(c.Wan2Devices)
 	out.ExtraWan2Macs = slices.Clone(c.ExtraWan2Macs)
@@ -125,6 +136,10 @@ func (e *Engine) Snapshot() SyncSnapshot {
 
 func cloneSnapshot(s SyncSnapshot) SyncSnapshot {
 	out := s
+	out.Manager.Changes = slices.Clone(s.Manager.Changes)
+	for i, m := range s.Manager.Routes {
+		out.Manager.Routes[i] = maps.Clone(m)
+	}
 	out.StockWan2Macs = slices.Clone(s.StockWan2Macs)
 	out.OverriddenMacs = slices.Clone(s.OverriddenMacs)
 	out.EffectiveWan2Macs = slices.Clone(s.EffectiveWan2Macs)
@@ -145,24 +160,42 @@ func (e *Engine) UpdateConfig(ctx context.Context, next Config) (SyncSnapshot, e
 		return SyncSnapshot{}, err
 	}
 	e.mu.Lock()
-	if err := SaveConfig(e.dataDir, next); err != nil {
-		e.mu.Unlock()
-		return SyncSnapshot{}, err
+	defer e.mu.Unlock()
+	if !e.pauseUntil.IsZero() {
+		return SyncSnapshot{}, fmt.Errorf("请先恢复 WAN2 出站")
 	}
+	if e.previous != nil {
+		return SyncSnapshot{}, fmt.Errorf("请先确认或撤回上次变更")
+	}
+	old := cloneConfig(e.cfg)
 	e.cfg = cloneConfig(next)
-	e.lastFP = "" // force immediate reconciliation
-	e.mu.Unlock()
-	return e.Sync(ctx), nil
+	e.lastFP = ""
+	result := e.reconcile(ctx)
+	if !result.OK {
+		e.cfg = old
+		e.lastFP = ""
+		restored := e.reconcile(context.Background())
+		if !restored.OK {
+			return restored, fmt.Errorf("%s，恢复后仍异常：%s", result.Error, restored.Error)
+		}
+		return restored, fmt.Errorf("%s，已撤回", result.Error)
+	}
+	e.previous = &old
+	e.deadline = time.Now().Add(90 * time.Second)
+	e.snap.Manager.Pending = e.deadline.Unix()
+	time.AfterFunc(90*time.Second, func() {
+		e.mu.Lock()
+		defer e.mu.Unlock()
+		if e.previous == &old {
+			_ = e.finishLocked(false)
+		}
+	})
+	return cloneSnapshot(e.snap), nil
 }
-
 func (e *Engine) Sync(ctx context.Context) SyncSnapshot {
 	e.mu.Lock()
 	defer e.mu.Unlock()
-
-	if e.mockMode {
-		return e.syncMockLocked()
-	}
-	return e.syncLinuxLocked(ctx)
+	return e.reconcile(ctx)
 }
 
 func (e *Engine) syncMockLocked() SyncSnapshot {
@@ -236,7 +269,7 @@ func computeEffectiveMacs(cfg Config, stockWan2 []string) (effW1, effW2, overrid
 			w2Set[m] = true
 		}
 	}
-	if cfg.FollowStockBind {
+	if cfg.FollowStockBind && (cfg.Manager.Mode == "" || cfg.Manager.Mode == "stock") {
 		for _, m := range stockWan2 {
 			if w1Set[m] {
 				overridden = append(overridden, m)
@@ -244,6 +277,9 @@ func computeEffectiveMacs(cfg Config, stockWan2 []string) (effW1, effW2, overrid
 			}
 			w2Set[m] = true
 		}
+	}
+	for _, m := range cfg.Manager.Deny6 {
+		delete(w2Set, m)
 	}
 	for m := range w2Set {
 		effW2 = append(effW2, m)
@@ -253,7 +289,7 @@ func computeEffectiveMacs(cfg Config, stockWan2 []string) (effW1, effW2, overrid
 	return effW1, effW2, overridden
 }
 
-func (e *Engine) syncLinuxLocked(ctx context.Context) SyncSnapshot {
+func (e *Engine) syncLinuxLocked(ctx context.Context, wan WANInfo, err error) SyncSnapshot {
 	nowStr := time.Now().Format(time.RFC3339)
 	snap := SyncSnapshot{
 		MockMode:         false,
@@ -272,12 +308,11 @@ func (e *Engine) syncLinuxLocked(ctx context.Context) SyncSnapshot {
 	}
 
 	// Verify IPv6 forwarding is enabled (read-only check; never modify global forwarding).
-	fwd, err := os.ReadFile("/proc/sys/net/ipv6/conf/all/forwarding")
-	if err != nil || strings.TrimSpace(string(fwd)) != "1" {
+	fwd, readErr := os.ReadFile("/proc/sys/net/ipv6/conf/all/forwarding")
+	if readErr != nil || strings.TrimSpace(string(fwd)) != "1" {
 		return failSnap("系统 IPv6 转发未开启")
 	}
 
-	wan, err := detectWANs(ctx, e.cfg.Wan2IfaceOverride)
 	snap.WAN = wan
 	if err != nil {
 		return failSnap(err.Error())
@@ -385,6 +420,7 @@ func (e *Engine) Diagnostics(ctx context.Context) string {
 		bin   string
 		args  []string
 	}{
+		{"ip -4 rule show", "ip", []string{"-4", "rule", "show"}},
 		{"ip -6 rule show", "ip", []string{"-6", "rule", "show"}},
 		{"原厂 V6LanBindWan (mangle)", "ip6tables", []string{"-t", "mangle", "-nvL", "V6LanBindWan"}},
 		{"分流链 " + chainMangle + " (mangle)", "ip6tables", []string{"-t", "mangle", "-nvL", chainMangle}},
@@ -402,6 +438,16 @@ func (e *Engine) Diagnostics(ctx context.Context) string {
 		}
 		buf.WriteString("\n")
 	}
+	for family, tool := range map[string]string{"4": "iptables", "6": "ip6tables"} {
+		for tag, table := range map[string]string{"M": "mangle", "F": "filter"} {
+			for _, slot := range []string{"A", "B"} {
+				chain := "ZTEPLUS_PLUG_DW" + family + tag + slot
+				if out, err := runCmd(ctx, tool, "-t", table, "-nvL", chain); err == nil {
+					buf.WriteString(out + "\n")
+				}
+			}
+		}
+	}
 	return buf.String()
 }
 
@@ -411,6 +457,14 @@ func (e *Engine) Cleanup(ctx context.Context) {
 	}
 	e.mu.Lock()
 	defer e.mu.Unlock()
+	e.previous = nil
+	e.pauseUntil = time.Time{}
+	e.fps = nil
+	for _, v := range []bool{false, true} {
+		for _, g := range []bool{true, false} {
+			_ = e.install(ctx, v, g, nil)
+		}
+	}
 	deleteRuleLoop(ctx, "-t", "mangle", "-D", "PREROUTING", "-i", "br0", "-d", "2000::/3", "-j", chainMangle)
 	_, _ = runCmd(ctx, "ip6tables", "-t", "mangle", "-F", chainMangle)
 	_, _ = runCmd(ctx, "ip6tables", "-t", "mangle", "-X", chainMangle)
@@ -459,12 +513,12 @@ func deleteRuleLoop(ctx context.Context, args ...string) {
 	}
 }
 
-func detectWANs(ctx context.Context, wantW2 string) (WANInfo, error) {
+func detectWANs(ctx context.Context, wantW2 string, stock StockRuntime) (WANInfo, error) {
 	out, err := runCmd(ctx, "ip", "-6", "rule", "show")
 	if err != nil {
 		return WANInfo{}, fmt.Errorf("读取 ip -6 rule 失败: %w", err)
 	}
-	return parseIP6Rules(out, wantW2)
+	return stock.resolve(out, wantW2)
 }
 
 func parseIP6Rules(out, wantW2 string) (WANInfo, error) {

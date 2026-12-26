@@ -47,3 +47,24 @@ if ip6tables -S "$CHAIN_F" >/dev/null 2>&1; then
 fi
 
 rm -f "$STATE" "$FINGER"
+
+for family in 4 6; do
+  tool=iptables
+  set -- -i br0
+  if [ "$family" = 6 ]; then
+    tool=ip6tables
+    set -- "$@" -d 2000::/3
+  fi
+  for tag in M F; do
+    table=mangle; parent=PREROUTING
+    if [ "$tag" = F ]; then table=filter; parent=FORWARD; fi
+    for slot in A B; do
+      chain="ZTEPLUS_PLUG_DW${family}${tag}${slot}"
+      while "$tool" -t "$table" -C "$parent" "$@" -j "$chain" 2>/dev/null; do
+        "$tool" -t "$table" -D "$parent" "$@" -j "$chain" 2>/dev/null || break
+      done
+      "$tool" -t "$table" -F "$chain" 2>/dev/null || true
+      "$tool" -t "$table" -X "$chain" 2>/dev/null || true
+    done
+  done
+done
